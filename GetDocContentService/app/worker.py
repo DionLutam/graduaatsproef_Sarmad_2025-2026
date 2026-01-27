@@ -177,9 +177,7 @@ def _safe_fail(conn: pyodbc.Connection, task_id: int, message: str) -> None:
 
 
 def process_task(task: dict, conn, templates: dict, settings) -> bool:
-    """
-    Fix: job-level try/except. Deze functie mag de worker-loop niet killen. [file:101]
-    """
+
     task_id = int(task["task_id"])
     task_type = task["task_type"]
     payload_json = task["payload"]
