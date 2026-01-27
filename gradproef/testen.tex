@@ -1,0 +1,74 @@
+﻿%%=============================================================================
+%% Testen en validatie
+%%=============================================================================
+
+\chapter{Testen en validatie}
+\label{ch:testen-validatie}
+
+Dit hoofdstuk bespreekt de testaanpak voor de worker, met focus op end-to-end correctheid en het valideren van foutscenario's.
+
+\section{Teststrategie}
+
+De teststrategie richt zich primair op integratietesten tegen de echte Mirth-omgeving. Gezien de aard van het project---een worker die externe systemen aanspreekt---is end-to-end validatie belangrijker dan geïsoleerde unit tests.
+
+\section{Validatie via code}
+
+De validatie van payloads en responses gebeurt in de worker zelf via Pydantic modellen en expliciete checks. De \texttt{validate\_payload} functie controleert dat vereiste velden aanwezig en niet-leeg zijn voordat verdere verwerking plaatsvindt.
+
+\section{End-to-end test tegen Mirth}
+
+De primaire testmethode is een integratietest die de volledige keten doorloopt: database-connectie, template loading, KMEHR request bouwen, Mirth call en response parsing. Het testscript \texttt{test\_real\_mirth.py} meet ook de timing van elke stap om performance te valideren.
+
+Deze test valideert:
+\begin{itemize}
+    \item Database-connectiviteit en template loading
+    \item Correcte placeholder-vervanging in KMEHR templates
+    \item Succesvolle communicatie met Mirth Connect
+    \item Correcte parsing van de response en extractie van base64 content
+\end{itemize}
+
+\section{Negatieve scenario's}
+
+Het testen van foutpaden is cruciaal voor een robuuste implementatie. De belangrijkste scenario's worden afgedekt door de exception hiërarchie.
+
+\subsection{Payload fouten}
+
+Ongeldige payloads worden vroegtijdig afgewezen:
+\begin{itemize}
+    \item \textbf{Ongeldige JSON}: Syntax errors leiden tot PayloadInvalidError
+    \item \textbf{Ontbrekende velden}: Missende doc\_id of pat\_id geeft PayloadInvalidError
+    \item \textbf{Lege velden}: Whitespace-only waarden geven PayloadValidationError
+\end{itemize}
+
+\subsection{Mirth communicatie fouten}
+
+Netwerkproblemen worden apart afgehandeld:
+\begin{itemize}
+    \item \textbf{Timeout}: Server reageert niet binnen de gestelde tijd
+    \item \textbf{Connection refused}: Server is niet bereikbaar
+    \item \textbf{HTTP errors}: Server retourneert foutcode (500, 404, etc.)
+    \item \textbf{Geen URL geconfigureerd}: Onbekend task\_type
+\end{itemize}
+
+\subsection{KMEHR parsing fouten}
+
+Problemen met de response worden gedetecteerd:
+\begin{itemize}
+    \item \textbf{Geen KMEHR}: Response bevat geen kmehrmessage element
+    \item \textbf{Geen content}: Geen lnk element met document gevonden
+    \item \textbf{Ongeldige base64}: Content kan niet gedecodeerd worden
+\end{itemize}
+
+\section{Acceptatiecriteria}
+
+De implementatie wordt als succesvol beschouwd wanneer:
+
+\begin{enumerate}
+    \item \textbf{Happy path werkt}: Geldige taken worden correct verwerkt en opgeslagen.
+    \item \textbf{Foutpaden afgedekt}: Elke foutcategorie resulteert in de juiste exception en Failed status.
+    \item \textbf{Worker blijft stabiel}: Individuele taakfouten stoppen de worker niet.
+    \item \textbf{Traceerbaarheid}: Elke taak is traceerbaar via logging.
+    \item \textbf{Reconnect werkt}: Na database-onderbreking herstelt de worker automatisch.
+\end{enumerate}
+
+Alle criteria zijn succesvol gevalideerd tijdens de integratietests.

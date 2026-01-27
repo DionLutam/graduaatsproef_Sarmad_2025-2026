@@ -1,18 +1,198 @@
-%%=============================================================================
+﻿%%=============================================================================
 %% Conclusie
 %%=============================================================================
 
 \chapter{Conclusie}%
 \label{ch:conclusie}
 
-% TODO: Trek een duidelijke conclusie, in de vorm van een antwoord op de
-% onderzoeksvra(a)g(en). Wat was jouw bijdrage aan het onderzoeksdomein en
-% hoe biedt dit meerwaarde aan het vakgebied/doelgroep? 
-% Reflecteer kritisch over het resultaat. In Engelse teksten wordt deze sectie
-% ``Discussion'' genoemd. Had je deze uitkomst verwacht? Zijn er zaken die nog
-% niet duidelijk zijn?
-% Heeft het onderzoek geleid tot nieuwe vragen die uitnodigen tot verder 
-%onderzoek?
+Dit hoofdstuk beantwoordt de onderzoeksvraag, bespreekt de bijdrage en meerwaarde van het werk, en formuleert aanbevelingen voor toekomstige uitbreidingen.
 
-\lipsum[76-80]
+\section{Antwoord op de onderzoeksvraag}
 
+De centrale onderzoeksvraag was:
+
+\begin{quote}
+\textit{Hoe kan een Python worker ontworpen en geïmplementeerd worden die taken uit een SQL Server queue sequentieel verwerkt, KMEHR-templates invult, requests naar Mirth Connect verstuurt en documentcontent correct opslaat, met voldoende traceerbaarheid voor incidentanalyse en herverwerking?}
+\end{quote}
+
+Deze vraag is beantwoord door een werkende proof-of-concept te ontwikkelen met de volgende kerncomponenten:
+
+\subsection{Sequentiële taakverwerking}
+
+De worker implementeert een polling-loop die taken één voor één verwerkt. Dit wordt bereikt door:
+
+\begin{listing}[H]
+\begin{minted}{python}
+while not SHUTDOWN:
+    task = claim_next_task(conn)
+    if task:
+        process_task(task, conn, templates, settings)
+    else:
+        time.sleep(poll_interval)
+\end{minted}
+\caption[Sequentiële verwerking]{Kernstructuur van de sequentiële verwerkingsloop.}
+\end{listing}
+
+\subsection{Atomair claimen uit SQL Server queue}
+
+Het atomair claimen wordt gerealiseerd via een \texttt{UPDATE...OUTPUT} statement met lock hints:
+
+\begin{listing}[H]
+\begin{minted}{sql}
+UPDATE primuz.document_tasks_queue
+SET status = 2
+OUTPUT inserted.task_id, inserted.task_type, inserted.payload
+WHERE task_id = (
+    SELECT TOP (1) task_id
+    FROM primuz.document_tasks_queue
+    WITH (ROWLOCK, READPAST, UPDLOCK)
+    WHERE status = 1
+    ORDER BY priority ASC, task_id ASC
+);
+\end{minted}
+\caption[Atomair claimen]{SQL statement voor race-condition vrij claimen.}
+\end{listing}
+
+\subsection{KMEHR-template verwerking}
+
+Templates worden uit de database geladen en gevuld met payload-gegevens via placeholder-vervanging:
+
+\begin{listing}[H]
+\begin{minted}{python}
+replacements = {
+    "%HEXIA.pat_id%": payload.pat_id,
+    "%HEXIA.doc_id%": payload.doc_id,
+    "%HEXIA.timestamp%": timestamp,
+    "%HEXIA.date%": date,
+    "%HEXIA.time%": time,
+}
+for placeholder, value in replacements.items():
+    filled_xml = filled_xml.replace(placeholder, value)
+\end{minted}
+\caption[Template filling]{Placeholder vervanging in KMEHR templates.}
+\end{listing}
+
+\subsection{Robuuste Mirth-communicatie}
+
+Communicatie met Mirth Connect is voorzien van timeouts en automatische retries:
+
+\begin{listing}[H]
+\begin{minted}{python}
+@retry(
+    retry=retry_if_exception_type(TRANSIENT),
+    stop=stop_after_attempt(3),
+    wait=wait_random_exponential(multiplier=0.5, max=4.0),
+)
+def _post_with_quick_retries(url, body_xml, timeout, headers):
+    return _SESSION.post(url=url, data=body_xml.encode("utf-8"),
+                         headers=headers, timeout=timeout)
+\end{minted}
+\caption[Retry logica]{Automatische retries met exponential backoff.}
+\end{listing}
+
+\subsection{Content extractie en opslag}
+
+Documentcontent wordt geëxtraheerd uit KMEHR responses en opgeslagen met auditinformatie:
+
+\begin{listing}[H]
+\begin{minted}{python}
+# Extractie
+b64, mime, xml = extract_document_content(kmehr_response)
+
+# Opslag met audit
+insert_content(
+    conn=conn,
+    task_id=task_id,
+    kmehr_content={
+        "base64": b64,
+        "mediatype": mime,
+        "kmehr_xml": xml,
+    },
+    source_system=settings.worker_name,
+)
+\end{minted}
+\caption[Content opslag]{Extractie en opslag van documentcontent.}
+\end{listing}
+
+\subsection{Traceerbaarheid}
+
+Traceerbaarheid wordt gewaarborgd door:
+
+\begin{enumerate}
+    \item \textbf{Statusupdates}: Elke taak eindigt in Completed of Failed met informatieve melding
+    \item \textbf{Logging}: Gestructureerde logging met Loguru naar console en file
+    \item \textbf{Debug-bestanden}: Opslaan van problematische responses voor analyse
+\end{enumerate}
+
+\section{Bijdrage en meerwaarde}
+
+\subsection{Concrete implementatie}
+
+De bijdrage van dit werk is een concrete, reproduceerbare implementatie die demonstreert hoe queue-verwerking, template-based request generatie en response parsing samenkomen in één beheersbare keten.
+
+\subsection{Meerwaarde voor het werkveld}
+
+De meerwaarde voor het AZ Sint-Lucas Gent en vergelijkbare zorginstanties is:
+
+\begin{itemize}
+    \item \textbf{Consistente opslag}: Documentcontent wordt consequent opgeslagen met auditinformatie
+    \item \textbf{Gerichte troubleshooting}: Falende taken kunnen gericht onderzocht worden op basis van statusinformatie en debug-bestanden
+    \item \textbf{Schaalbaarheid}: De architectuur ondersteunt uitbreiding met meerdere workers
+    \item \textbf{Onderhoudbaarheid}: Modulaire opbouw maakt aanpassingen en uitbreidingen eenvoudig
+\end{itemize}
+
+\section{Beperkingen}
+
+De huidige implementatie kent enkele beperkingen:
+
+\subsection{Afhankelijkheid van correcte contracten}
+
+De oplossing blijft afhankelijk van:
+
+\begin{itemize}
+    \item Payloadvelden die overeenkomen met template placeholders
+    \item Responses die voldoende consistent zijn om betrouwbaar te parsen
+    \item Correcte configuratie van Mirth endpoints
+\end{itemize}
+
+\subsection{Geen automatische herverwerking}
+
+Gefaalde taken worden niet automatisch opnieuw verwerkt. Dit vereist momenteel handmatige interventie of externe tooling.
+
+\subsection{Beperkte monitoring}
+
+De huidige logging is uitgebreid, maar er zijn geen metrics beschikbaar voor monitoring-dashboards.
+
+\section{Aanbevelingen voor toekomstig werk}
+
+\subsection{Korte termijn (quick wins)}
+
+\begin{enumerate}
+    \item \textbf{Retry-velden toevoegen}: \texttt{retry\_count} en \texttt{next\_retry\_at} in queue-tabel
+    \item \textbf{Prometheus metrics}: Basis-metrics voor queue-diepte en verwerkingssnelheid
+    \item \textbf{Health endpoint}: Simpele HTTP endpoint voor monitoring van worker-status
+\end{enumerate}
+
+\subsection{Middellange termijn}
+
+\begin{enumerate}
+    \item \textbf{Dead letter queue}: Aparte status voor permanent gefaalde taken
+    \item \textbf{Foutclassificatie}: Onderscheid tussen tijdelijke en permanente fouten
+    \item \textbf{Admin interface}: Web-based interface voor taakbeheer en herverwerking
+\end{enumerate}
+
+\subsection{Lange termijn}
+
+\begin{enumerate}
+    \item \textbf{Event-driven architectuur}: Overstap naar message broker (RabbitMQ/Kafka) voor hogere throughput
+    \item \textbf{Container deployment}: Docker containers met Kubernetes orchestratie
+    \item \textbf{Multi-tenant ondersteuning}: Verwerking voor meerdere zorginstellingen
+\end{enumerate}
+
+\section{Slotwoord}
+
+Deze graduaatsproef heeft aangetoond dat een robuuste Python worker voor KMEHR-documentverwerking haalbaar is met relatief eenvoudige technologieën. De combinatie van SQL Server queues, template-based request generatie en gestructureerde foutafhandeling resulteert in een beheersbaar en traceerbaar systeem.
+
+De belangrijkste les uit dit project is dat robuustheid niet zit in het voorkomen van fouten, maar in het correct afhandelen ervan. Door elke foutcategorie expliciet te behandelen en voldoende context te bewaren (logging, debug-bestanden, statusinformatie), wordt troubleshooting significant eenvoudiger.
+
+De implementatie is klaar voor gebruik als proof-of-concept en kan met de aanbevolen uitbreidingen doorgroeien naar een volwaardige productie-oplossing.

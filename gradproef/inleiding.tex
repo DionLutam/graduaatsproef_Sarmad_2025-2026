@@ -5,46 +5,121 @@
 \chapter{\IfLanguageName{dutch}{Inleiding}{Introduction}}%
 \label{ch:inleiding}
 
-De inleiding moet de lezer net genoeg informatie verschaffen om het onderwerp te begrijpen en in te zien waarom de onderzoeksvraag de moeite waard is om te onderzoeken. In de inleiding ga je literatuurverwijzingen beperken, zodat de tekst vlot leesbaar blijft. Je kan de inleiding verder onderverdelen in secties als dit de tekst verduidelijkt. Zaken die aan bod kunnen komen in de inleiding~\autocite{Pollefliet2011}:
+In een zorgintegratie worden documenten zelden in één stap door één systeem verwerkt. Vaak komt eerst metadata beschikbaar (wie, wat, wanneer, welk document-id) en moet de effectieve documentinhoud later via een integratieservice worden opgehaald. Dit zorgt voor een verwerkingsketen waarin timing, foutscenario's en traceerbaarheid een grote rol spelen.
+
+Deze graduaatsproef focust op één concreet onderdeel van zo'n verwerkingsketen: een Python worker die taken uit een database-queue verwerkt om documentcontent op te halen via Mirth Connect op basis van KMEHR-templates, en die content vervolgens auditbaar opslaat. De worker moet daarbij kunnen omgaan met documenten van verschillende bronsystemen, elk met hun eigen Mirth-endpoint en KMEHR-template.
+
+\section{Context en achtergrond}
+
+In het kader van de fusie tussen AZ Sint-Lucas en AZ Jan Palfijn worden dagelijks medische documenten gegenereerd en uitgewisseld tussen verschillende zorgsystemen van beide campussen. Deze documenten variëren van labuitslagen en radiologieverslagen tot ontslagbrieven en operatieverslagen. De uitdaging is om deze documenten---ongeacht hun herkomst---betrouwbaar, traceerbaar en efficiënt te verwerken.
+
+De huidige architectuur maakt gebruik van:
 
 \begin{itemize}
-  \item context, achtergrond
-  \item afbakenen van het onderwerp
-  \item verantwoording van het onderwerp, methodologie
-  \item probleemstelling
-  \item onderzoeksdoelstelling
-  \item onderzoeksvraag
-  \item \ldots
+    \item \textbf{ETL-processen}: Verzamelen van metadata in een ETL-database. Wanneer nieuwe of gewijzigde metadata binnenkomt via een stored procedure, activeert een trigger die automatisch een taak aanmaakt in de task queue.
+    \item \textbf{Mirth Connect}: Integratie-engine voor het ophalen van documentinhoud, met verschillende endpoints per bronsysteem.
+    \item \textbf{KMEHR}: Belgische standaard voor gestructureerde zorgcommunicatie.
+    \item \textbf{SQL Server}: Opslag van taken, metadata en documentcontent.
 \end{itemize}
 
 \section{\IfLanguageName{dutch}{Probleemstelling}{Problem Statement}}%
 \label{sec:probleemstelling}
 
-Uit je probleemstelling moet duidelijk zijn dat je onderzoek een meerwaarde heeft voor een concrete doelgroep. De doelgroep moet goed gedefinieerd en afgelijnd zijn. Doelgroepen als ``bedrijven,'' ``KMO's'', systeembeheerders, enz.~zijn nog te vaag. Als je een lijstje kan maken van de personen/organisaties die een meerwaarde zullen vinden in deze bachelorproef (dit is eigenlijk je steekproefkader), dan is dat een indicatie dat de doelgroep goed gedefinieerd is. Dit kan een enkel bedrijf zijn of zelfs één persoon (je co-promotor/opdrachtgever).
+Wanneer metadata en content via verschillende stappen lopen, ontstaan typische problemen:
+
+\begin{enumerate}
+    \item \textbf{Ongeldige input}: Taken kunnen falen door foutieve of onvolledige payloads.
+    \item \textbf{Tijdelijke onbeschikbaarheid}: Mirth of het bronsysteem kan tijdelijk niet bereikbaar zijn.
+    \item \textbf{Response-variaties}: Antwoorden kunnen afwijken van de verwachte structuur.
+    \item \textbf{Traceerbaarheid}: Zonder duidelijke status-tracking is het moeilijk om te achterhalen welke documenten effectief verwerkt zijn.
+\end{enumerate}
+
+Zonder een duidelijke taak- en statusaanpak is het moeilijk om te achterhalen welke documenten effectief verwerkt zijn en waarom een bepaald document ontbreekt.
+
+De doelgroep voor deze oplossing is het team dat de integratiestroom beheert: ontwikkelaars en integratiebeheerders die een reproduceerbaar, controleerbaar proces nodig hebben om documentcontent correct op te halen en op te slaan.
 
 \section{\IfLanguageName{dutch}{Onderzoeksvraag}{Research question}}%
 \label{sec:onderzoeksvraag}
 
-Wees zo concreet mogelijk bij het formuleren van je onderzoeksvraag. Een onderzoeksvraag is trouwens iets waar nog niemand op dit moment een antwoord heeft (voor zover je kan nagaan). Het opzoeken van bestaande informatie (bv. ``welke tools bestaan er voor deze toepassing?'') is dus geen onderzoeksvraag. Je kan de onderzoeksvraag verder specifiëren in deelvragen. Bv.~als je onderzoek gaat over performantiemetingen, dan 
+De centrale onderzoeksvraag luidt:
+
+\begin{quote}
+\textit{Hoe kan een Python worker ontworpen en geïmplementeerd worden die taken uit een SQL Server queue sequentieel verwerkt, KMEHR-templates invult, requests naar Mirth Connect verstuurt en documentcontent correct opslaat, met voldoende traceerbaarheid voor incidentanalyse en herverwerking?}
+\end{quote}
+
+Deze vraag kan worden opgesplitst in deelvragen:
+
+\begin{enumerate}
+    \item Hoe kunnen taken atomair geclaimd worden uit een SQL Server queue?
+    \item Hoe worden KMEHR-templates correct ingevuld met payload-gegevens?
+    \item Hoe wordt robuuste communicatie met Mirth Connect geïmplementeerd?
+    \item Hoe wordt documentcontent uit KMEHR-responses geëxtraheerd?
+    \item Hoe wordt traceerbaarheid gewaarborgd bij zowel succes als falen?
+\end{enumerate}
 
 \section{\IfLanguageName{dutch}{Onderzoeksdoelstelling}{Research objective}}%
 \label{sec:onderzoeksdoelstelling}
 
-Wat is het beoogde resultaat van je graduaatsproef? Wat zijn de criteria voor succes? Beschrijf die zo concreet mogelijk. Gaat het bv.\ om een proof-of-concept, een prototype, een verslag met aanbevelingen, een vergelijkende studie, enz.
+De doelstelling is een werkende proof-of-concept met de volgende criteria:
+
+\begin{table}[h]
+\centering
+\begin{tabular}{|l|p{9cm}|}
+\hline
+\textbf{Criterium} & \textbf{Beschrijving} \\
+\hline
+Atomair claimen & Eén taak wordt atomair geclaimd en volledig afgewerkt vóór de volgende taak wordt opgepakt \\
+\hline
+Payloadvalidatie & Validatie voorkomt onzinnige requests (bijv. ontbrekende \texttt{pat\_id} of \texttt{doc\_id}) \\
+\hline
+Response parsing & Responses worden gecontroleerd geparsed; content (base64) en MIME-type worden geëxtraheerd \\
+\hline
+Auditbaarheid & Content wordt opgeslagen met auditinformatie (originele XML, tijdstip, worker-identificatie) \\
+\hline
+Statusafhandeling & Elke taak eindigt in een duidelijke status (\textit{Completed} of \textit{Failed}) met bruikbare statusinformatie \\
+\hline
+\end{tabular}
+\caption{Acceptatiecriteria voor de proof-of-concept}
+\label{tab:criteria}
+\end{table}
+
+\section{Afbakening}
+
+Deze graduaatsproef beperkt zich tot:
+
+\begin{itemize}
+    \item De implementatie van de worker zelf (niet het ETL-proces dat taken aanmaakt)
+    \item Communicatie met één Mirth Connect endpoint per \texttt{task\_type}
+    \item Verwerking van KMEHR-documenten met embedded base64 content
+    \item SQL Server als database-platform
+\end{itemize}
+
+Buiten scope vallen:
+
+\begin{itemize}
+    \item High-availability configuraties met meerdere workers
+    \item Configuratie en beheer van Mirth Connect zelf
+    \item Verwerking van documenten via externe links (niet-embedded content)
+    \item User interfaces voor taakbeheer
+\end{itemize}
 
 \section{\IfLanguageName{dutch}{Opzet van deze graduaatsproef}{Structure of this associate thesis}}%
 \label{sec:opzet-graduaatsproef}
 
-% Het is gebruikelijk aan het einde van de inleiding een overzicht te
-% geven van de opbouw van de rest van de tekst. Deze sectie bevat al een aanzet
-% die je kan aanvullen/aanpassen in functie van je eigen tekst.
+De graduaatsproef is als volgt opgebouwd:
 
-De rest van deze graduaatsproef is als volgt opgebouwd:
+\textbf{Hoofdstuk~\ref{ch:stand-van-zaken}: Stand van zaken} beschrijft de relevante achtergrond: queue-tabellen in SQL Server, request/response integratie via Mirth en de rol van KMEHR bij het transporteren van documentcontent.
 
-In Hoofdstuk~\ref{ch:stand-van-zaken} wordt een overzicht gegeven van de stand van zaken binnen het onderzoeksdomein, op basis van een literatuurstudie.
+\textbf{Hoofdstuk~\ref{ch:methodologie}: Methodologie} geeft een kort overzicht van de aanpak en de fasering van het werk.
 
-In Hoofdstuk~\ref{ch:methodologie} wordt de methodologie toegelicht en worden de gebruikte onderzoekstechnieken besproken om een antwoord te kunnen formuleren op de onderzoeksvragen.
+\textbf{Hoofdstuk~\ref{ch:analyse-requirements}: Analyse en requirements} beschrijft de concrete eisen, datamodellen en exception-structuur.
 
-% TODO: Vul hier aan voor je eigen hoofstukken, één of twee zinnen per hoofdstuk
+\textbf{Hoofdstuk~\ref{ch:ontwerp-architectuur}: Ontwerp en architectuur} behandelt de modulaire opbouw, claim-strategie en foutclassificatie.
 
-In Hoofdstuk~\ref{ch:conclusie}, tenslotte, wordt de conclusie gegeven en een antwoord geformuleerd op de onderzoeksvragen. Daarbij wordt ook een aanzet gegeven voor toekomstig onderzoek binnen dit domein.
+\textbf{Hoofdstuk~\ref{ch:implementatie-worker}: Implementatie} beschrijft de concrete code: van polling-loop tot KMEHR-parsing.
+
+\textbf{Hoofdstuk~\ref{ch:testen-validatie}: Testen en validatie} bespreekt de testaanpak met unit tests, integratietests en acceptatiecriteria.
+
+\textbf{Hoofdstuk~\ref{ch:evaluatie-resultaten}: Evaluatie en resultaten} evalueert de oplossing en bespreekt verbeterpunten.
+
+\textbf{Hoofdstuk~\ref{ch:conclusie}: Conclusie} beantwoordt de onderzoeksvraag en bespreekt beperkingen en mogelijke uitbreidingen.

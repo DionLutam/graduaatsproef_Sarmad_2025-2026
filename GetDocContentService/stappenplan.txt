@@ -1,0 +1,63 @@
+
+
+STAP 1: File structuur bepalen
+
+    -keuze voor verdeling van files in subfolders
+        meerdere subfolders: ideaal voor grotere projecten met veel files en duidelijk verdeling van taken
+        flat structure: overzichtelijk, vermijd cognitieve belasting
+
+        KEUZE: flat is better than nested principe, max 3 nesting rule. vermijd complexe imports, onnodige abstractie vermijden.
+
+    -keuze tussen .env of andere mogelijkheden
+        .env: simple syntax, makkelijk aanpasbaar
+        yaml: voor complexe structuren en config (nested structures en aanpasbaar met pyaml_env)
+        toml: strikter dan yaml syntax, geen json
+        json: minder leesbaar voor config, geen comments
+        ini: geen complexe data zoals lists en arrays, weinig ondersteuining, oud formaat
+
+        KEUZE: .env 
+
+
+STAP 2: Configs maken
+    -keuze tussen configuratiebeheerder
+        -pydantic
+        -dynaconf
+        -hydra
+        -configParser
+        KEUZE: Pydanctic
+    -keuze tussen logsysteem
+        ingebouwde logger:
+        loguru:
+
+
+STAP 3: DB connection        
+    -keuze tussen pyodbc of sqlAlchemy
+        
+        sqlAlchemy: 
+            ORM package om te communiceren met databank door het maken van python objecten.
+            mbv van een connectionString en een enigine.
+        
+        pyodbc: open database connection om te communiceren met database, zelf sql schrijven
+
+        KEUZE: pyodbc is meer geschikt voor complexe sql queries, geen ORM laag nodig, lightweight en sneller
+
+
+QUEUEWORKER:
+    Errors/Retries: 
+        momenteel is de situatie zo dat de db de volledige retry behandelt. 
+
+        
+        ideale situatie:
+            retry beleid in de worker (statussen, backoff, max attempts)
+            retry state in de db(attempt_count/next_attempt_time)
+
+            reden: 
+                -retry beslissingen in de worker simpler en beter testbaar
+                -mirth client wordt niet belast met Retries
+                -databank moet niks aantrekken van foutlogica, niet zijn taak
+
+            next_attempt_time = now  + 10sec + jitter
+            locked_by = worker naam
+            locked_until = 5min
+            attempt_count = 3 
+        

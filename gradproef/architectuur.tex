@@ -1,0 +1,537 @@
+﻿%%=============================================================================
+%% Ontwerp & architectuur
+%%=============================================================================
+
+\chapter{Ontwerp en architectuur}
+\label{ch:ontwerp-architectuur}
+
+Dit hoofdstuk beschrijft de gekozen architectuur en de ontwerpbeslissingen die ten grondslag liggen aan de worker. De structuur volgt de logische verwerkingsketen: claimen, request bouwen, Mirth call, parsen en opslaan.
+
+\section{Modulaire structuur}
+
+De applicatie is opgedeeld in zeven hoofdmodules, elk met een duidelijk afgebakende verantwoordelijkheid:
+
+\begin{table}[h]
+\centering
+\begin{tabular}{|l|p{9cm}|}
+\hline
+\textbf{Module} & \textbf{Verantwoordelijkheid} \\
+\hline
+\texttt{worker.py} & Hoofdloop, taakverwerking, orchestratie \\
+\texttt{db.py} & Database-connectie en query-uitvoering \\
+\texttt{models.py} & Pydantic datamodellen en validatie \\
+\texttt{template\_loader.py} & Laden van KMEHR templates uit database \\
+\texttt{kmehr\_builder.py} & Invullen van templates met payload \\
+\texttt{mirth\_client.py} & HTTP-communicatie met Mirth Connect \\
+\texttt{kmehr\_parser.py} & Extractie van content uit KMEHR responses \\
+\texttt{config.py} & Configuratiebeheer via Pydantic Settings \\
+\texttt{exceptions.py} & Gestructureerde exception-klassen \\
+\texttt{logging\_config.py} & Logging configuratie met Loguru \\
+\texttt{debug.py} & Debug-functionaliteit voor foutanalyse \\
+\texttt{text\_extract.py} & Tekstextractie uit PDF-documenten \\
+\hline
+\end{tabular}
+\caption{Overzicht van de modulestructuur}
+\label{tab:modules}
+\end{table}
+
+\section{Sequentiële worker}
+
+De worker verwerkt bewust één taak per keer. Dit ontwerpprincipe is gekozen om de volgende redenen:
+
+\begin{itemize}
+    \item \textbf{Voorspelbaarheid}: Elke taak wordt volledig afgewerkt voordat de volgende start, wat debugging vereenvoudigt.
+    \item \textbf{Eenvoud}: Geen complexe threading of async code nodig.
+    \item \textbf{Resource-controle}: Geheugengebruik blijft beperkt en voorspelbaar.
+    \item \textbf{Schaalbaarheid via instanties}: Parallellisme wordt bereikt door meerdere worker-instanties te draaien.
+\end{itemize}
+
+De hoofdloop volgt een simpel polling-patroon:
+
+\begin{listing}[H]
+\begin{minted}{python}
+def run_worker() -> None:
+    settings = get_settings()
+    poll_interval = getattr(settings, "worker_poll_interval", 1)
+    
+    logger.info("Worker starting")
+    conn = _connect_with_backoff()
+    templates = load_templates(conn)
+    
+    while not SHUTDOWN:
+        # Reconnect check
+        if not _is_connection_alive(conn):
+            logger.warning("DB connection not alive. Reconnecting...")
+            conn = _connect_with_backoff()
+            templates = load_templates(conn)
+        
+        try:
+            task = claim_next_task(conn)
+            if not task:
+                time.sleep(poll_interval)
+                continue
+            
+            process_task(task, conn, templates, settings)
+            
+        except pyodbc.Error as e:
+            logger.error(f"pyodbc error: {e}")
+            time.sleep(2)
+\end{minted}
+\caption[Worker hoofdloop]{De polling-loop met reconnect-logica.}
+\end{listing}
+
+\section{Claim-strategie}
+
+Het atomair claimen van taken is cruciaal om race conditions te voorkomen. Het SQL statement combineert selectie en update in één operatie:
+
+\begin{listing}[H]
+\begin{minted}{sql}
+UPDATE primuz.document_tasks_queue
+SET status = 2
+OUTPUT inserted.task_id, inserted.task_type, inserted.payload,
+       inserted._id, inserted.created_at, inserted.updated_at
+WHERE task_id = (
+    SELECT TOP (1) task_id
+    FROM primuz.document_tasks_queue
+    WITH (ROWLOCK, READPAST, UPDLOCK)
+    WHERE status = 1
+    ORDER BY priority ASC, task_id ASC
+);
+\end{minted}
+\caption[Atomair claimen]{SQL voor atomair claimen met lock hints.}
+\end{listing}
+
+De Python-implementatie van \texttt{claim\_next\_task} handelt de transactie correct af:
+
+\begin{listing}[H]
+\begin{minted}{python}
+def claim_next_task(conn: pyodbc.Connection) -> Optional[dict]:
+    cur = conn.cursor()
+    try:
+        cur.execute(CLAIM_TASK_SQL)
+        row = cur.fetchone()
+        conn.commit()
+        
+        if not row:
+            return None
+        
+        return {
+            "task_id": row.task_id,
+            "task_type": row.task_type,
+            "payload": row.payload,
+            "_id": row._id,
+            "created_at": row.created_at,
+            "updated_at": row.updated_at,
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+\end{minted}
+\caption[claim\_next\_task]{Python implementatie van het claim-mechanisme.}
+\end{listing}
+
+\section{Database-abstractielaag}
+
+De \texttt{db.py} module biedt een abstractielaag boven pyodbc met helper-functies voor veelvoorkomende operaties:
+
+\begin{listing}[H]
+\begin{minted}{python}
+def execute_query(conn, query, params=None):
+    """Voert SELECT query uit en retourneert resultaten."""
+    cursor = conn.cursor()
+    try:
+        if params:
+            cursor.execute(query, params)
+        else:
+            cursor.execute(query)
+        
+        results = cursor.fetchall()
+        logger.debug(f"Query returned {len(results)} rows")
+        return results
+    except pyodbc.Error as e:
+        logger.error(f"Query failed: {e}")
+        raise DatabaseError(str(e)) from e
+    finally:
+        cursor.close()
+
+def execute_non_query(conn, query, params=None):
+    """Voert INSERT/UPDATE/DELETE uit."""
+    cursor = conn.cursor()
+    try:
+        if params:
+            cursor.execute(query, params)
+        else:
+            cursor.execute(query)
+        
+        rows_affected = cursor.rowcount
+        return rows_affected
+    except pyodbc.Error as e:
+        raise DatabaseError(str(e)) from e
+    finally:
+        cursor.close()
+\end{minted}
+\caption[Database helpers]{Helper-functies voor database-operaties.}
+\end{listing}
+
+Voor transactiebeheer is er een context manager:
+
+\begin{listing}[H]
+\begin{minted}{python}
+from contextlib import contextmanager
+
+@contextmanager
+def transaction(conn):
+    """Context manager voor commits en rollbacks."""
+    try:
+        yield conn
+        conn.commit()
+        logger.debug("Transaction committed")
+    except Exception as e:
+        conn.rollback()
+        logger.error(f"Transaction rolled back: {e}")
+        raise
+\end{minted}
+\caption[Transaction context manager]{Context manager voor transactiebeheer.}
+\end{listing}
+
+\section{Template-systeem}
+
+Templates worden bij opstarten geladen uit de database en gecached in een dictionary. Dit voorkomt herhaalde database-queries tijdens verwerking:
+
+\begin{listing}[H]
+\begin{minted}{python}
+def load_templates(conn: pyodbc.Connection) -> Dict[str, str]:
+    rows = execute_query(
+        conn, 
+        "SELECT [transaction], [template_xml] "
+        "FROM [EtlDB].[config].[kmehr_message]"
+    )
+    
+    if not rows:
+        raise TemplateNotFoundError(
+            "Geen KMEHR templates gevonden"
+        )
+    
+    templates = {}
+    for row in rows: 
+        templates[row.transaction] = row.template_xml
+        logger.debug(f"Template geladen: {row.transaction}")
+    
+    logger.info(f"{len(templates)} templates geladen")
+    return templates
+\end{minted}
+\caption[Template laden]{Laden van templates uit de database naar een cache.}
+\end{listing}
+
+Het invullen van templates gebeurt via string-replacement:
+
+\begin{listing}[H]
+\begin{minted}{python}
+def fill_template(template_xml: str, payload: Payload) -> str:
+    now = datetime.now()
+    
+    # Timestamp formaat: HEXIA.20250126143015123
+    timestamp_value = now.strftime("%Y%m%d%H%M%S%f")[:-3]
+    timestamp = f"HEXIA.{timestamp_value}"
+    
+    replacements = {
+        "%HEXIA.pat_id%": payload.pat_id,
+        "%HEXIA.doc_id%": payload.doc_id,
+        "%HEXIA.timestamp%": timestamp,
+        "%HEXIA.date%": now.strftime("%Y-%m-%d"),
+        "%HEXIA.time%": now.strftime("%H:%M:%S"),
+    }
+    
+    filled_xml = template_xml
+    for placeholder, value in replacements.items():
+        filled_xml = filled_xml.replace(placeholder, value)
+    
+    # Waarschuwing bij niet-vervangen placeholders
+    if "%HEXIA." in filled_xml:
+        remaining = [p.split("%")[0] 
+                     for p in filled_xml.split("%HEXIA.")[1:]]
+        logger.warning(
+            f"Unreplaced placeholders: {remaining[:3]}"
+        )
+    
+    return filled_xml
+\end{minted}
+\caption[Template filling]{Invullen van template placeholders met payload-waarden.}
+\end{listing}
+
+\section{Mirth client architectuur}
+
+De Mirth client is verantwoordelijk voor HTTP-communicatie met Mirth Connect. Het ontwerp omvat:
+
+\begin{itemize}
+    \item \textbf{URL-resolutie}: Mapping van task\_type naar Mirth endpoint
+    \item \textbf{Session hergebruik}: Een \texttt{requests.Session} voor connection pooling
+    \item \textbf{Configureerbare timeouts}: Aparte connect en read timeouts
+    \item \textbf{Automatische retries}: Via de tenacity library
+\end{itemize}
+
+\begin{listing}[H]
+\begin{minted}{python}
+_SESSION = requests.Session()
+
+def _resolve_mirth_url(transaction: str) -> str:
+    settings = get_settings()
+    
+    url = None
+    if hasattr(settings, "mirth_urls"):
+        url = settings.mirth_urls.get(transaction)
+    
+    if not url:
+        raise MirthURLNotConfiguredError(
+            f"Geen Mirth URL voor tasktype '{transaction}'"
+        )
+    return url
+
+def _timeouts() -> Tuple[float, float]:
+    settings = get_settings()
+    connect_t = float(getattr(settings, "mirth_timeout_connect", 5))
+    read_t = float(getattr(settings, "mirth_timeout_read", 30))
+    return connect_t, read_t
+\end{minted}
+\caption[Mirth URL resolutie]{URL-resolutie en timeout-configuratie.}
+\end{listing}
+
+De hoofdfunctie \texttt{send\_to\_mirth} combineert deze onderdelen:
+
+\begin{listing}[H]
+\begin{minted}{python}
+def send_to_mirth(transaction: str, kmehr_xml: str, 
+                  soap_action: Optional[str] = None) -> str:
+    url = _resolve_mirth_url(transaction)
+    timeout = _timeouts()
+    headers = {
+        "Content-Type": "text/xml; charset=utf-8",
+        "Accept": "text/xml"
+    }
+    
+    try:
+        resp = _post_with_quick_retries(
+            url, kmehr_xml, timeout, headers
+        )
+        
+        if resp.status_code >= 400:
+            preview = (resp.text or "")[:800]
+            raise MirthHTTPError(
+                f"HTTP {resp.status_code}: {preview}"
+            )
+        
+        if resp.text is None:
+            raise MirthResponseError("Response is leeg")
+        
+        return resp.text
+        
+    except requests.exceptions.Timeout as e:
+        raise MirthTimeoutError(f"Timeout: {e}") from e
+    except requests.exceptions.ConnectionError as e:
+        raise MirthConnectionError(f"Connection error: {e}") from e
+\end{minted}
+\caption[send\_to\_mirth]{Hoofdfunctie voor Mirth-communicatie.}
+\end{listing}
+
+\section{KMEHR parser}
+
+De parser extraheert documentcontent uit KMEHR responses. Het proces omvat meerdere stappen om verschillende response-formaten te ondersteunen:
+
+\begin{listing}[H]
+\begin{minted}{python}
+def normalize_response_text(response_text: str) -> str:
+    """Normaliseert Mirth response naar echte XML."""
+    if response_text is None:
+        raise KmehrXMLInvalidError("Response is None")
+    
+    txt = response_text.strip()
+    
+    # Ontsnap HTML-entities indien nodig
+    if "&lt;" in txt and "&gt;" in txt:
+        txt = html.unescape(txt)
+    
+    return txt
+
+def extract_kmehr_message(response_text: str) -> str:
+    """Haalt kmehrmessage element uit response."""
+    txt = normalize_response_text(response_text)
+    
+    # Zoek kmehrmessage via regex
+    if "<kmehrmessage" in txt:
+        m = re.search(
+            r"(<kmehrmessage\b.*?</kmehrmessage>)",
+            txt, flags=re.DOTALL
+        )
+        if m:
+            return m.group(1)
+    
+    raise KmehrXMLInvalidError(
+        "Geen <kmehrmessage> gevonden"
+    )
+\end{minted}
+\caption[KMEHR normalisatie]{Normalisatie en extractie van KMEHR-berichten.}
+\end{listing}
+
+De content-extractie haalt base64 en MIME-type uit het \texttt{<lnk>} element:
+
+\begin{listing}[H]
+\begin{minted}{python}
+def extract_document_content(mirth_response_text: str) \
+        -> Tuple[str, str, str]:
+    """Returns: (base64_content, mime_type, kmehr_xml)"""
+    kmehr_xml = extract_kmehr_message(mirth_response_text)
+    
+    try:
+        root = ET.fromstring(kmehr_xml)
+    except ET.ParseError as e:
+        raise KmehrXMLInvalidError(f"XML parsing failed: {e}")
+    
+    # Zoek met en zonder namespace
+    lnk = root.find(".//k:lnk[@TYPE='multimedia']", NS)
+    if lnk is None:
+        lnk = root.find(".//lnk[@TYPE='multimedia']")
+    
+    if lnk is None or not lnk.text:
+        raise KmehrContentNotFoundError(
+            "Geen <lnk> content gevonden"
+        )
+    
+    mime = lnk.get("MEDIATYPE", "application/octet-stream")
+    b64 = _clean_base64(lnk.text)
+    
+    # Valideer base64
+    try:
+        base64.b64decode(b64, validate=True)
+    except Exception as e:
+        raise KmehrBase64InvalidError(f"Invalid base64: {e}")
+    
+    return b64, mime, kmehr_xml
+\end{minted}
+\caption[Content extractie]{Extractie van documentcontent met validatie.}
+\end{listing}
+
+\section{Foutclassificatie en -afhandeling}
+
+Fouten worden per categorie afgehandeld in \texttt{process\_task}. Dit zorgt voor duidelijke statusinformatie:
+
+\begin{listing}[H]
+\begin{minted}{python}
+def process_task(task, conn, templates, settings) -> bool:
+    task_id = int(task["task_id"])
+    
+    try:
+        # Verwerkingslogica...
+        return True
+        
+    except (PayloadInvalidError, PayloadValidationError,
+            TemplateNotFoundError, TemplateInvalidError) as e:
+        logger.error(f"Task {task_id}: input/template: {e}")
+        _safe_fail(conn, task_id, str(e))
+        return False
+    
+    except (MirthTimeoutError, MirthConnectionError,
+            MirthHTTPError, MirthClientError) as e:
+        logger.error(f"Task {task_id}: mirth: {e}")
+        _safe_fail(conn, task_id, f"Mirth error: {e}")
+        return False
+    
+    except KmehrParserError as e:
+        # Bewaar response voor debugging
+        fp = save_debug_response(task_id, task_type, response)
+        logger.error(f"Task {task_id}: {e} | saved to {fp}")
+        _safe_fail(conn, task_id, f"Parse error: {e}")
+        return False
+    
+    except DatabaseError:
+        raise  # Propageer naar worker loop
+    
+    except Exception as e:
+        logger.exception(f"Task {task_id}: crash: {e}")
+        _safe_fail(conn, task_id, f"Unexpected: {e}")
+        return False
+\end{minted}
+\caption[Foutafhandeling]{Gecategoriseerde foutafhandeling in process\_task.}
+\end{listing}
+
+\section{Debug-functionaliteit}
+
+Bij parsing-fouten wordt de originele response opgeslagen voor latere analyse:
+
+\begin{listing}[H]
+\begin{minted}{python}
+from pathlib import Path
+from datetime import datetime
+
+DEBUG_DIR = Path("debug_responses")
+
+def save_debug_response(task_id: int, task_type: str, 
+                        response_text: str) -> str:
+    DEBUG_DIR.mkdir(parents=True, exist_ok=True)
+    
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    safe_type = "".join(
+        c for c in (task_type or "unknown") 
+        if c.isalnum() or c in "._-"
+    )
+    
+    path = DEBUG_DIR / f"{ts}_task{task_id}_{safe_type}.xml"
+    path.write_text(response_text or "", encoding="utf-8")
+    
+    return str(path)
+\end{minted}
+\caption[Debug responses]{Opslaan van responses voor debugging.}
+\end{listing}
+
+\section{Tekstextractie}
+
+Voor PDF-documenten wordt de tekstinhoud geëxtraheerd met pypdf, zodat de content doorzoekbaar wordt:
+
+\begin{listing}[H]
+\begin{minted}{python}
+import base64
+from io import BytesIO
+from pypdf import PdfReader
+
+def extract_text_from_base64(content_b64: str, 
+                             mime_type: str) -> Optional[str]:
+    raw = base64.b64decode(content_b64)
+    
+    if mime_type == "application/pdf":
+        reader = PdfReader(BytesIO(raw))
+        parts = []
+        for page in reader.pages:
+            parts.append(page.extract_text() or "")
+        text = "\n".join(parts).strip()
+        return text or None
+    
+    return None  # Fallback voor andere types
+\end{minted}
+\caption[PDF tekstextractie]{Extractie van tekst uit PDF-documenten.}
+\end{listing}
+
+\section{Graceful shutdown}
+
+De worker ondersteunt graceful shutdown via signaal-handlers:
+
+\begin{listing}[H]
+\begin{minted}{python}
+import signal
+
+SHUTDOWN = False
+
+def _on_signal(sig, frame):
+    global SHUTDOWN
+    SHUTDOWN = True
+
+if __name__ == "__main__":
+    setup_logging()
+    signal.signal(signal.SIGINT, _on_signal)
+    signal.signal(signal.SIGTERM, _on_signal)
+    run_worker()
+\end{minted}
+\caption[Graceful shutdown]{Signaal-handlers voor gecontroleerd afsluiten.}
+\end{listing}
+
+Bij ontvangst van SIGINT (Ctrl+C) of SIGTERM wordt de \texttt{SHUTDOWN} flag gezet, waarna de worker de huidige taak afwerkt en netjes afsluit.

@@ -5,26 +5,205 @@
 \chapter{\IfLanguageName{dutch}{Methodologie}{Methodology}}%
 \label{ch:methodologie}
 
-%% TODO: In dit hoofstuk geef je een korte toelichting over hoe je te werk bent
-%% gegaan. Verdeel je onderzoek in grote fasen, en licht in elke fase toe wat
-%% de doelstelling was, welke deliverables daar uit gekomen zijn, en welke
-%% onderzoeksmethoden je daarbij toegepast hebt. Verantwoord waarom je
-%% op deze manier te werk gegaan bent.
-%% 
-%% Voorbeelden van zulke fasen zijn: literatuurstudie, opstellen van een
-%% requirements-analyse, opstellen long-list (bij vergelijkende studie),
-%% selectie van geschikte tools (bij vergelijkende studie, "short-list"),
-%% opzetten testopstelling/PoC, uitvoeren testen en verzamelen
-%% van resultaten, analyse van resultaten, ...
-%%
-%% !!!!! LET OP !!!!!
-%%
-%% Het is uitdrukkelijk NIET de bedoeling dat je het grootste deel van de corpus
-%% van je graduaatsproef in dit hoofstuk verwerkt! Dit hoofdstuk is eerder een
-%% kort overzicht van je plan van aanpak.
-%%
-%% Maak voor elke fase (behalve het literatuuronderzoek) een NIEUW HOOFDSTUK aan
-%% en geef het een gepaste titel.
+Dit hoofdstuk beschrijft de aanpak en fasering van het onderzoek en de implementatie. De methodologie is gebaseerd op een iteratieve, praktijkgerichte benadering waarbij elke fase concrete deliverables oplevert.
 
-\lipsum[21-25]
+\section{Overzicht van de aanpak}
 
+Het project is opgedeeld in vier hoofdfasen, elk met specifieke doelstellingen en deliverables:
+
+\begin{table}[h]
+\centering
+\begin{tabular}{|c|l|l|c|}
+\hline
+\textbf{Fase} & \textbf{Activiteit} & \textbf{Deliverables} & \textbf{Duur} \\
+\hline
+1 & Analyse en afbakening & Requirements, flowbeschrijving & 1 week \\
+2 & Ontwerp & Statusmodel, moduleverdeling & 1 week \\
+3 & Implementatie & Werkende worker + modules & 1 week \\
+4 & Testen en deployment & deployment scripts & 1 week \\
+\hline
+\end{tabular}
+\caption{Overzicht van projectfasen}
+\label{tab:fasen}
+\end{table}
+
+\section{Fase 1: Analyse en afbakening}
+
+\subsection{Doelstelling}
+
+Het doel van deze fase was het volledig in kaart brengen van de verwerkingsketen en het definiëren van de scope van de worker.
+
+\subsection{Activiteiten}
+
+\begin{enumerate}
+    \item \textbf{Gesprekken met stakeholders}: Overleg met de integratie-architect om de bestaande flow te begrijpen.
+    \item \textbf{Analyse van bestaande systemen}: Bestuderen van de queue-tabel structuur, Mirth configuratie en KMEHR-formaten.
+    \item \textbf{Requirements opstellen}: Definiëren van functionele en niet-functionele eisen.
+    \item \textbf{Scope afbakening}: Bepalen wat wel en niet binnen het project valt.
+\end{enumerate}
+
+\subsection{Deliverables}
+
+\begin{itemize}
+    \item Requirementslijst met functionele eisen (payloadstructuur, statusmodel, etc.)
+    \item Beschrijving van de end-to-end verwerkingsketen
+    \item Overzicht van de benodigde Python libraries
+    \item Lijst van out-of-scope items
+\end{itemize}
+
+\section{Fase 2: Ontwerp}
+
+\subsection{Doelstelling}
+
+Een technisch ontwerp uitwerken dat de verantwoordelijkheden helder scheidt en toekomstige uitbreidingen mogelijk maakt.
+
+\subsection{Activiteiten}
+
+\begin{enumerate}
+    \item \textbf{Moduleverdeling}: Bepalen welke modules nodig zijn (db, mirth\_client, kmehr\_parser, etc.).
+    \item \textbf{Statusmodel definiëren}: Welke statussen zijn er en wat betekenen ze?
+    \item \textbf{Exception-hiërarchie ontwerpen}: Hoe worden fouten gecategoriseerd?
+    \item \textbf{Datamodellen opstellen}: Pydantic models voor Queue, Payload, Template, etc.
+\end{enumerate}
+
+\subsection{Deliverables}
+
+\begin{itemize}
+    \item Statusmodel met statusovergangen
+    \item Module-overzicht met verantwoordelijkheden
+    \item Exception-hiërarchie diagram
+    \item Pydantic model definities
+\end{itemize}
+
+\section{Fase 3: Implementatie}
+
+\subsection{Doelstelling}
+
+Een werkende proof-of-concept bouwen die de volledige verwerkingsketen implementeert.
+
+\subsection{Aanpak: Iteratief en incrementeel}
+
+De implementatie volgde een iteratieve aanpak:
+
+\begin{enumerate}
+    \item \textbf{Iteratie 1: End-to-end slice}
+    \begin{itemize}
+        \item Minimale werkende versie: claim taak, hardcoded request, Mirth call, log response
+        \item Doel: Bevestigen dat de keten technisch werkt
+    \end{itemize}
+    
+    \item \textbf{Iteratie 2: Template systeem}
+    \begin{itemize}
+        \item Templates laden uit database
+        \item Placeholder vervanging implementeren
+        \item Payloadvalidatie toevoegen
+    \end{itemize}
+    
+    \item \textbf{Iteratie 3: Response parsing}
+    \begin{itemize}
+        \item KMEHR response parsing
+        \item Base64 extractie en validatie
+        \item Content opslag in database
+    \end{itemize}
+    
+    \item \textbf{Iteratie 4: Robuustheid}
+    \begin{itemize}
+        \item Exception handling per categorie
+        \item Retry-logica voor Mirth calls
+        \item Debug-output voor parsing-fouten
+        \item Graceful shutdown
+    \end{itemize}
+    
+    \item \textbf{Iteratie 5: Logging en configuratie}
+    \begin{itemize}
+        \item Loguru configuratie met rotatie
+        \item Pydantic Settings voor configuratiebeheer
+        \item .env file ondersteuning
+    \end{itemize}
+\end{enumerate}
+
+\subsection{Deliverables}
+
+\begin{itemize}
+    \item Volledige broncode van de worker
+    \item Alle ondersteunende modules
+    \item Configuratiebestanden (.env.example)
+    \item Requirements.txt met dependencies
+\end{itemize}
+
+\section{Fase 4: Testen en evaluatie}
+
+\subsection{Doelstelling}
+
+Valideren dat de implementatie voldoet aan de requirements en identificeren van verbeterpunten.
+
+\subsection{Activiteiten}
+
+\begin{enumerate}
+
+    \item \textbf{Integratietests uitvoeren}
+    \begin{itemize}
+        \item End-to-end test tegen echte Mirth instance
+        \item Performance metingen
+    \end{itemize}
+    
+    \item \textbf{Foutscenario's testen}
+    \begin{itemize}
+        \item Ongeldige payloads
+        \item Mirth timeouts en connection errors
+        \item Malformed KMEHR responses
+    \end{itemize}
+    
+    \item \textbf{Evaluatie en documentatie}
+    \begin{itemize}
+        \item Vergelijken met requirements
+        \item Verbeterpunten identificeren
+        \item Aanbevelingen formuleren
+    \end{itemize}
+\end{enumerate}
+
+\subsection{Deliverables}
+
+\begin{itemize}
+    \item Performance rapport
+    \item Evaluatiedocument met verbeterpunten
+    \item Aanbevelingen voor productie-gebruik
+\end{itemize}
+
+\section{Gebruikte tools en technologieën}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{|l|l|p{6cm}|}
+\hline
+\textbf{Categorie} & \textbf{Tool/Library} & \textbf{Doel} \\
+\hline
+Programmeertaal & Python 3.11 & Hoofdtaal voor de worker \\
+Database & SQL Server 2019 & Opslag van taken en content \\
+Database driver & pyodbc & Connectie met SQL Server \\
+HTTP client & requests & Communicatie met Mirth \\
+Retry logica & tenacity & Automatische retries \\
+Configuratie & pydantic-settings & Type-safe configuratie \\
+Logging & loguru & Structured logging \\
+PDF parsing & pypdf & Tekstextractie uit PDF's \\
+IDE & VS Code & Ontwikkelomgeving \\
+\hline
+\end{tabular}
+\caption{Overzicht van gebruikte tools en technologieën}
+\label{tab:tools}
+\end{table}
+
+\section{Samenwerking en begeleiding}
+
+Gedurende het project was er regelmatig overleg met:
+
+\begin{itemize}
+    \item \textbf{Integratie-architect}: Voor technische beslissingen en validatie van aanpak
+\end{itemize}
+
+De frequentie van overleg:
+
+\begin{itemize}
+    \item Wekelijks standup met integratie-architect (15-30 minuten)
+    \item Ad-hoc overleg bij technische blokkades
+\end{itemize}

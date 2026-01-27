@@ -1,0 +1,273 @@
+﻿%%=============================================================================
+%% Analyse & requirements
+%%=============================================================================
+
+\chapter{Analyse en requirements}
+\label{ch:analyse-requirements}
+
+Dit hoofdstuk beschrijft de concrete eisen voor de worker, vertrekkend vanuit de queue-structuur en de datamodellen die in de praktijk verwerkt worden. De requirements zijn afgeleid uit gesprekken met de integratie-architect en de analyse van bestaande documentflows.
+
+\section{Input: queue record structuur}
+
+De queue-tabel \texttt{primuz.document\_tasks\_queue} bevat alle informatie die nodig is om een documentophaalverzoek uit te voeren. Elke rij representeert één taak met de volgende velden:
+
+\begin{table}[h]
+\centering
+\begin{tabular}{|l|l|p{7cm}|}
+\hline
+\textbf{Veld} & \textbf{Type} & \textbf{Betekenis} \\
+\hline
+task\_id & INT & Unieke identificatie van de taak \\
+task\_type & VARCHAR & Bepaalt template en Mirth endpoint \\
+payload & NVARCHAR & JSON met documentspecifieke parameters \\
+priority & INT & Verwerkingsprioriteit (lager = belangrijker) \\
+status & INT & Huidige status (1=Pending, 2=InProgress, etc.) \\
+status\_info & NVARCHAR & Foutmelding bij Failed status \\
+created\_at & DATETIME & Tijdstip van taakcreatie \\
+updated\_at & DATETIME & Tijdstip van laatste wijziging \\
+\hline
+\end{tabular}
+\caption{Structuur van de queue-tabel}
+\label{tab:queue-structuur}
+\end{table}
+
+\subsection{Datamodellen in Python}
+
+De taakgegevens worden in Python gemapt naar Pydantic-modellen voor type-validatie en serialisatie. Het \texttt{QueueTask} model representeert een volledige taakrij:
+
+\begin{listing}[H]
+\begin{minted}{python}
+from pydantic import BaseModel
+from typing import Optional
+from datetime import datetime
+
+class QueueTask(BaseModel):
+    task_id: int
+    task_type: Optional[str]
+    payload: Optional[str]
+    id_meta: Optional[int] = None
+    status: Optional[int]
+    priority: Optional[int]
+    retry_status: Optional[int] = None
+    status_info: Optional[str] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    def get_payload_dict(self):
+        return json.loads(self.payload)
+\end{minted}
+\caption[QueueTask model]{Pydantic model voor een queue-taak met alle relevante velden.}
+\end{listing}
+
+\section{Payload structuur en semantiek}
+
+De \texttt{payload} kolom bevat een JSON-string met de parameters die nodig zijn om het juiste document op te halen. De minimale structuur bevat twee verplichte velden:
+
+\begin{listing}[H]
+\begin{minted}{json}
+{
+    "pat_id": "12345678901",
+    "doc_id": "DOC-2025-001234"
+}
+\end{minted}
+\caption[Payload JSON]{Minimale payload structuur met patiënt- en document-ID.}
+\end{listing}
+
+\begin{itemize}
+    \item \textbf{pat\_id}: De unieke identificatie van de patiënt (bijv. rijksregisternummer of intern ID).
+    \item \textbf{doc\_id}: De unieke identificatie van het document in het bronsysteem.
+\end{itemize}
+
+Deze velden worden gebruikt om het KMEHR-template in te vullen en zo het juiste document op te vragen bij Mirth Connect.
+
+\subsection{Payload model}
+
+Het \texttt{Payload} model is een compact Pydantic model dat de verplichte velden definieert:
+
+\begin{listing}[H]
+\begin{minted}{python}
+class Payload(BaseModel):
+    pat_id: str
+    doc_id: str
+\end{minted}
+\caption[Payload model]{Pydantic model voor de payload met verplichte velden.}
+\end{listing}
+
+\section{Payloadvalidatie}
+
+Voordat een request naar Mirth wordt gestuurd, moet de payload gevalideerd worden. Dit voorkomt onnodige requests die sowieso geen bruikbaar resultaat kunnen opleveren. De validatie bestaat uit twee stappen:
+
+\subsection{Stap 1: JSON parsing}
+
+De JSON-string moet correct geparsed kunnen worden naar een Payload object:
+
+\begin{listing}[H]
+\begin{minted}{python}
+def parse_payload_from_json(json_string: str) -> Payload:
+    try:
+        data = json.loads(json_string)
+        return Payload(**data)
+    except (json.JSONDecodeError, KeyError, TypeError) as e:
+        raise PayloadInvalidError(
+            f"invalid Payload JSON: {str(e)}"
+        ) from e
+\end{minted}
+\caption[Payload parsing]{Parsing van JSON naar Payload met foutafhandeling.}
+\end{listing}
+
+\subsection{Stap 2: Inhoudelijke validatie}
+
+Na parsing worden de waarden gecontroleerd op aanwezigheid en niet-lege inhoud:
+
+\begin{listing}[H]
+\begin{minted}{python}
+def validate_payload(payload: Payload) -> None:
+    if not payload.pat_id or not payload.pat_id.strip():
+        raise PayloadValidationError("pat_id is leeg of None")
+    if not payload.doc_id or not payload.doc_id.strip():
+        raise PayloadValidationError("doc_id is leeg of None")
+\end{minted}
+\caption[Payload validatie]{Validatie van verplichte payloadvelden.}
+\end{listing}
+
+Het onderscheid tussen \texttt{PayloadInvalidError} (JSON-problemen) en \texttt{PayloadValidationError} (lege velden) maakt het eenvoudiger om de oorzaak van een gefaalde taak te achterhalen.
+
+\section{Template requirements}
+
+Templates worden opgeslagen in de database en gekoppeld aan een \texttt{task\_type}. Het \texttt{KmehrTemplate} model representeert een template:
+
+\begin{listing}[H]
+\begin{minted}{python}
+class KmehrTemplate(BaseModel):
+    transaction: str
+    id: Optional[int] = None
+    template_xml: Optional[str] 
+    created_at_: Optional[datetime] = None
+    updated_at_: Optional[datetime] = None
+\end{minted}
+\caption[KmehrTemplate model]{Pydantic model voor KMEHR templates.}
+\end{listing}
+
+Templates bevatten placeholders die tijdens verwerking worden vervangen:
+
+\begin{table}[h]
+\centering
+\begin{tabular}{|l|p{8cm}|}
+\hline
+\textbf{Placeholder} & \textbf{Wordt vervangen door} \\
+\hline
+\texttt{\%HEXIA.pat\_id\%} & Patiënt-ID uit payload \\
+\texttt{\%HEXIA.doc\_id\%} & Document-ID uit payload \\
+\texttt{\%HEXIA.timestamp\%} & Uniek request-timestamp \\
+\texttt{\%HEXIA.date\%} & Huidige datum (YYYY-MM-DD) \\
+\texttt{\%HEXIA.time\%} & Huidige tijd (HH:MM:SS) \\
+\hline
+\end{tabular}
+\caption{Overzicht van template placeholders}
+\label{tab:placeholders}
+\end{table}
+
+\section{Output requirements}
+
+\subsection{Succesvolle verwerking}
+
+Bij een succesvolle verwerking moet de worker:
+
+\begin{enumerate}
+    \item \textbf{Content extraheren}: Base64-content en MIME-type uit de KMEHR-response halen.
+    \item \textbf{Tekst extraheren}: Voor PDF-documenten de tekstinhoud extraheren (voor zoekfunctionaliteit).
+    \item \textbf{Content opslaan}: Alle gegevens wegschrijven naar de \texttt{document\_content} tabel.
+    \item \textbf{Status updaten}: De taakstatus op \textit{Completed} zetten.
+\end{enumerate}
+
+Het \texttt{DocumentContent} model definieert de structuur voor opslag:
+
+\begin{listing}[H]
+\begin{minted}{python}
+class DocumentContent(BaseModel):
+    document_meta_id: int
+    raw_content: Optional[str]      # Base64 content
+    mime_type: Optional[str]        # bijv. application/pdf
+    kmehr_xml: Optional[str]        # Originele KMEHR response
+    text_plain: Optional[str]       # Geëxtraheerde tekst
+    text_nlp: Optional[str]         # Voor toekomstige NLP
+    source_system: Optional[str]    # Worker identificatie
+\end{minted}
+\caption[DocumentContent model]{Model voor opgeslagen documentcontent.}
+\end{listing}
+
+\subsection{Gefaalde verwerking}
+
+Bij fouten moet de worker:
+
+\begin{enumerate}
+    \item De taakstatus op \textit{Failed} zetten.
+    \item Een bruikbare foutmelding opslaan in \texttt{status\_info}.
+    \item Bij parsing-problemen de originele response bewaren voor debugging.
+\end{enumerate}
+
+\section{Exception hiërarchie}
+
+Een duidelijke exception-hiërarchie maakt het mogelijk om fouten te categoriseren en correct af te handelen. De basisstructuur:
+
+\begin{listing}[H]
+\begin{minted}{python}
+class WorkerError(Exception):
+    """Base exception voor alle worker fouten."""
+    pass
+
+# Database fouten
+class DatabaseError(WorkerError): pass
+class JobNotFoundError(DatabaseError): pass
+
+# Template fouten
+class TemplateError(WorkerError): pass
+class TemplateNotFoundError(TemplateError): pass
+class TemplateInvalidError(TemplateError): pass
+
+# Payload fouten
+class PayloadError(WorkerError): pass
+class PayloadInvalidError(PayloadError): pass
+class PayloadValidationError(PayloadError): pass
+
+# Mirth fouten
+class MirthClientError(WorkerError): pass
+class MirthTimeoutError(MirthClientError): pass
+class MirthHTTPError(MirthClientError): pass
+class MirthConnectionError(MirthClientError): pass
+
+# KMEHR parsing fouten
+class KmehrParserError(WorkerError): pass
+class KmehrXMLInvalidError(KmehrParserError): pass
+class KmehrContentNotFoundError(KmehrParserError): pass
+class KmehrBase64InvalidError(KmehrParserError): pass
+
+# Configuratie fouten
+class ConfigurationError(WorkerError): pass
+class MirthURLNotConfiguredError(ConfigurationError): pass
+\end{minted}
+\caption[Exception hiërarchie]{Overzicht van de exception-klassen met erfelijkheid.}
+\end{listing}
+
+Deze hiërarchie maakt het mogelijk om in de \texttt{process\_task} functie specifieke foutcategorieën af te vangen en de juiste actie te ondernemen (fail met specifieke melding, retry, of escalatie).
+
+\section{Niet-functionele requirements}
+
+Naast de functionele eisen zijn er ook niet-functionele requirements:
+
+\begin{table}[h]
+\centering
+\begin{tabular}{|l|p{9cm}|}
+\hline
+\textbf{Requirement} & \textbf{Beschrijving} \\
+\hline
+Traceerbaarheid & Elke taak moet traceerbaar zijn via logging en statusinformatie \\
+Robuustheid & De worker mag niet crashen bij individuele taakfouten \\
+Herstart-tolerantie & Na een herstart moet de worker correct verder kunnen \\
+Configureerbaar & Timeouts, poll-intervallen en URLs moeten configureerbaar zijn \\
+Auditbaarheid & Originele KMEHR-responses moeten bewaard worden \\
+\hline
+\end{tabular}
+\caption{Niet-functionele requirements}
+\label{tab:nfr}
+\end{table}

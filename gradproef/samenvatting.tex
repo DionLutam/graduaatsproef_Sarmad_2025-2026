@@ -1,48 +1,77 @@
-%%=============================================================================
+﻿%%=============================================================================
 %% Samenvatting
 %%=============================================================================
 
-% TODO: De "abstract" of samenvatting is een kernachtige (~ 1 blz. voor een
-% thesis) synthese van het document.
-%
-% Een goede abstract biedt een kernachtig antwoord op volgende vragen:
-%
-% 1. Waarover gaat de graduaatsproef?
-% 2. Waarom heb je er over geschreven?
-% 3. Hoe heb je het onderzoek uitgevoerd?
-% 4. Wat waren de resultaten? Wat blijkt uit je onderzoek?
-% 5. Wat betekenen je resultaten? Wat is de relevantie voor het werkveld?
-%
-% Daarom bestaat een abstract uit volgende componenten:
-%
-% - inleiding + kaderen thema
-% - probleemstelling
-% - (centrale) onderzoeksvraag
-% - onderzoeksdoelstelling
-% - methodologie
-% - resultaten (beperk tot de belangrijkste, relevant voor de onderzoeksvraag)
-% - conclusies, aanbevelingen, beperkingen
-%
-% LET OP! Een samenvatting is GEEN voorwoord!
+% TODO: De "abstract" of samenvatting is een korte (1 blz. voor een
+% temporary thesis, soms 2 blz. voor een eindwerk) parsing van het hele werk.
+% Geef hierin duidelijk de probleemstelling, de onderzoeksvragen of hypothesen,
+% de methodologie, de belangrijkste resultaten en de belangrijkste conclusies.
 
-%%---------- Nederlandse samenvatting -----------------------------------------
-%
-% TODO: Als je je graduaatsproef in het Engels schrijft, moet je eerst een
-% Nederlandse samenvatting invoegen. Haal daarvoor onderstaande code uit
-% commentaar.
-% Wie zijn/haar graduaatsproef in het Nederlands schrijft, kan dit negeren, de inhoud
-% wordt niet in het document ingevoegd.
-
-\IfLanguageName{english}{%
-\selectlanguage{dutch}
 \chapter*{Samenvatting}
-\lipsum[1-4]
-\selectlanguage{english}
-}{}
 
-%%---------- Samenvatting -----------------------------------------------------
-% De samenvatting in de hoofdtaal van het document
+\textbf{Context en probleemstelling}
 
-\chapter*{\IfLanguageName{dutch}{Samenvatting}{Abstract}}
+In het kader van de fusie tussen AZ Sint-Lucas en AZ Jan Palfijn wordt documentmetadata van beide campussen via een ETL-proces verwerkt. Wanneer metadata in de ETL-database binnenkomt---nieuw of gewijzigd via een stored procedure---activeert een trigger die automatisch een taak aanmaakt in de task queue. De worker moet vervolgens, afhankelijk van de herkomst, de juiste Mirth Connect service aanspreken met het bijbehorende KMEHR-template om de effectieve documentinhoud op te halen. Dit leidt tot uitdagingen op het gebied van foutafhandeling, traceerbaarheid en betrouwbaarheid.
 
-\lipsum[1-4]
+\textbf{Onderzoeksvraag}
+
+De centrale vraag is: hoe kan een Python worker ontworpen en geïmplementeerd worden die taken uit een SQL Server queue sequentieel verwerkt, KMEHR-templates invult, requests naar Mirth Connect verstuurt en documentcontent correct opslaat, met voldoende traceerbaarheid voor incidentanalyse en herverwerking?
+
+\textbf{Methodologie}
+
+Het onderzoek volgde een iteratieve aanpak in vier fasen: analyse en afbakening, ontwerp, implementatie en testen. De implementatie gebruikte Python 3.11 met pyodbc voor database-access, requests met tenacity voor robuuste HTTP-communicatie, en Pydantic voor datavalidatie en configuratiebeheer.
+
+\textbf{Resultaten}
+
+De resulterende worker implementeert:
+\begin{itemize}
+    \item Atomair claimen van taken via \texttt{UPDATE...OUTPUT} met lock hints (\texttt{UPDLOCK}, \texttt{READPAST}, \texttt{ROWLOCK})
+    \item Template-based KMEHR request generatie met placeholder-vervanging
+    \item Robuuste Mirth-communicatie met automatische retries en exponential backoff
+    \item KMEHR response parsing met extractie van base64 content en MIME-type
+    \item Gestructureerde foutafhandeling met hiërarchische exceptions
+    \item Uitgebreide logging met Loguru voor traceerbaarheid
+\end{itemize}
+
+Performance metingen tonen dat de volledige taakverwerking typisch binnen 1-5 seconden voltooid is, afhankelijk van de Mirth responstijd.
+
+\textbf{Conclusie}
+
+De proof-of-concept demonstreert dat een robuuste Python worker haalbaar is met relatief eenvoudige technologieën. De modulaire opbouw en uitgebreide foutafhandeling maken het systeem onderhoudbaar en uitbreidbaar. Aanbevelingen voor verdere ontwikkeling omvatten automatische retries op taakniveau, Prometheus metrics voor monitoring en een dead letter queue voor permanent gefaalde taken.
+
+\textbf{Trefwoorden}: Python worker, SQL Server queue, KMEHR, Mirth Connect, zorgintegratie, documentverwerking, foutafhandeling
+
+%---------- Engelstalige samenvatting ---------------------------------------%
+\chapter*{Abstract}
+
+\textbf{Context and problem statement}
+
+As part of the merger between AZ Sint-Lucas and AZ Jan Palfijn, document metadata from both campuses is processed through an ETL process. When metadata arrives in the ETL database---new or modified via a stored procedure---a trigger activates that automatically creates a task in the task queue. The worker must then, depending on the origin, contact the appropriate Mirth Connect service with the corresponding KMEHR template to retrieve the actual document content. This leads to challenges regarding error handling, traceability, and reliability.
+
+\textbf{Research question}
+
+The central question is: how can a Python worker be designed and implemented that sequentially processes tasks from a SQL Server queue, fills KMEHR templates, sends requests to Mirth Connect, and correctly stores document content, with sufficient traceability for incident analysis and reprocessing?
+
+\textbf{Methodology}
+
+The research followed an iterative approach in four phases: analysis and scoping, design, implementation, and testing. The implementation used Python 3.11 with pyodbc for database access, requests with tenacity for robust HTTP communication, and Pydantic for data validation and configuration management.
+
+\textbf{Results}
+
+The resulting worker implements:
+\begin{itemize}
+    \item Atomic task claiming via \texttt{UPDATE...OUTPUT} with lock hints (\texttt{UPDLOCK}, \texttt{READPAST}, \texttt{ROWLOCK})
+    \item Template-based KMEHR request generation with placeholder substitution
+    \item Robust Mirth communication with automatic retries and exponential backoff
+    \item KMEHR response parsing with extraction of base64 content and MIME type
+    \item Structured error handling with hierarchical exceptions
+    \item Comprehensive logging with Loguru for traceability
+\end{itemize}
+
+Performance measurements show that complete task processing typically completes within 1-5 seconds, depending on Mirth response time.
+
+\textbf{Conclusion}
+
+The proof-of-concept demonstrates that a robust Python worker is feasible with relatively simple technologies. The modular design and comprehensive error handling make the system maintainable and extensible. Recommendations for further development include automatic retries at task level, Prometheus metrics for monitoring, and a dead letter queue for permanently failed tasks.
+
+\textbf{Keywords}: Python worker, SQL Server queue, KMEHR, Mirth Connect, healthcare integration, document processing, error handling

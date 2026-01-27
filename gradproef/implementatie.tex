@@ -1,0 +1,125 @@
+﻿%%=============================================================================
+%% Implementatie van de worker
+%%=============================================================================
+
+\chapter{Implementatie van de worker}
+\label{ch:implementatie-worker}
+
+Dit hoofdstuk beschrijft de concrete implementatie van de worker. De focus ligt op de belangrijkste ontwerpbeslissingen en hoe deze in code zijn vertaald.
+
+\section{Configuratie}
+
+De configuratie wordt beheerd via een Pydantic Settings-klasse die automatisch omgevingsvariabelen inleest. Belangrijke parameters zijn:
+
+\begin{itemize}
+    \item \textbf{Database}: server, credentials, driver
+    \item \textbf{Worker}: naam, poll-interval
+    \item \textbf{Mirth}: URL-mapping per task\_type, timeouts
+    \item \textbf{Logging}: niveau, bestandspad, rotatie
+\end{itemize}
+
+De \texttt{mirth\_urls} dictionary maakt het mogelijk om per \texttt{task\_type} een ander Mirth-endpoint te configureren---essentieel voor de multi-campus architectuur.
+
+\section{Hoofdloop}
+
+De worker draait in een polling-loop die continu checkt op nieuwe taken. Bij elke iteratie:
+
+\begin{enumerate}
+    \item Controleer of de database-connectie nog actief is
+    \item Probeer een taak te claimen
+    \item Verwerk de taak of wacht op de volgende poll
+\end{enumerate}
+
+Bij connectieproblemen wordt automatisch opnieuw verbonden met exponential backoff (wachttijd verdubbelt tot maximum 10 seconden).
+
+\section{Taakverwerking}
+
+De \texttt{process\_task} functie implementeert de volledige verwerkingsketen:
+
+\begin{enumerate}
+    \item \textbf{Payload parsen}: JSON naar Pydantic model
+    \item \textbf{Valideren}: Controleer dat vereiste velden niet leeg zijn
+    \item \textbf{Template ophalen}: Selecteer juiste KMEHR-template voor task\_type
+    \item \textbf{Request bouwen}: Vul placeholders in met payload-gegevens
+    \item \textbf{Mirth call}: Verstuur request, ontvang response
+    \item \textbf{Content extractie}: Haal base64 en MIME-type uit KMEHR
+    \item \textbf{Opslaan}: Schrijf content naar database, update status
+\end{enumerate}
+
+Elke stap kan falen, en elke foutcategorie wordt apart afgehandeld.
+
+\section{Foutafhandeling}
+
+Een cruciaal ontwerpprincipe is dat individuele taakfouten de worker niet stoppen. Dit wordt bereikt door alle verwachte exceptions af te vangen:
+
+\begin{listing}[H]
+\begin{minted}{python}
+try:
+    # Verwerkingslogica...
+    
+except (PayloadInvalidError, PayloadValidationError) as e:
+    _safe_fail(conn, task_id, str(e))
+    
+except (MirthTimeoutError, MirthConnectionError) as e:
+    _safe_fail(conn, task_id, f"Mirth error: {e}")
+    
+except KmehrParserError as e:
+    save_debug_response(task_id, task_type, response)
+    _safe_fail(conn, task_id, f"Parse error: {e}")
+\end{minted}
+\caption{Foutafhandeling per categorie}
+\end{listing}
+
+De \texttt{\_safe\_fail} functie zet de taak op status Failed zonder zelf exceptions te gooien. Bij parsing-fouten wordt de originele response opgeslagen voor latere analyse.
+
+\section{Mirth communicatie}
+
+De communicatie met Mirth Connect gebruikt de \texttt{tenacity} library voor automatische retries bij tijdelijke fouten (timeouts, connectieproblemen):
+
+\begin{itemize}
+    \item Maximaal 3 pogingen
+    \item Exponential backoff (0.5--4 seconden)
+    \item Alleen retry bij Timeout of ConnectionError
+\end{itemize}
+
+Dit voorkomt dat korte netwerkonderbrekingen direct tot gefaalde taken leiden.
+
+\section{KMEHR parsing}
+
+De parser extraheert documentcontent uit KMEHR-responses. De belangrijkste stappen:
+
+\begin{enumerate}
+    \item Normaliseer de response (unescape XML entities indien nodig)
+    \item Extraheer het \texttt{<kmehrmessage>} element
+    \item Zoek het \texttt{<lnk TYPE="multimedia">} element
+    \item Haal MIME-type uit het \texttt{MEDIATYPE} attribuut
+    \item Valideer en extraheer de base64-content
+\end{enumerate}
+
+De parser ondersteunt zowel KMEHR met als zonder XML-namespace, omdat beide varianten in de praktijk voorkomen.
+
+\section{Content opslag}
+
+Bij succesvolle verwerking wordt de content atomair opgeslagen:
+
+\begin{itemize}
+    \item Base64-gecodeerde documentinhoud
+    \item MIME-type (bijv. \texttt{application/pdf})
+    \item Originele KMEHR XML (voor audit)
+    \item Geëxtraheerde tekst (voor PDF's)
+    \item Timestamp en worker-identificatie
+\end{itemize}
+
+De status wordt pas op Completed gezet nadat alle data is opgeslagen, binnen dezelfde transactie.
+
+\section{Logging en debugging}
+
+Elke taak wordt gelogd met task\_id, task\_type en uitkomst. Bij fouten wordt extra context gelogd:
+
+\begin{itemize}
+    \item Foutmelding en exception type
+    \item Preview van de problematische data
+    \item Bij parsing-fouten: pad naar opgeslagen response
+\end{itemize}
+
+De logs roteren dagelijks en worden 7 dagen bewaard. Dit biedt voldoende historie voor troubleshooting zonder schijfruimte te verspillen.

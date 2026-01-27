@@ -1,0 +1,94 @@
+﻿%%=============================================================================
+%% Evaluatie en resultaten
+%%=============================================================================
+
+\chapter{Evaluatie en resultaten}
+\label{ch:evaluatie-resultaten}
+
+Dit hoofdstuk evalueert de oplossing in functie van de doelstellingen: correcte verwerking, traceerbaarheid en beheersbaarheid. Daarnaast worden praktische ervaringen en verbeterpunten besproken.
+
+\section{Behaalde doelstellingen}
+
+De proof-of-concept voldoet aan de vooropgestelde criteria:
+
+\begin{itemize}
+    \item \textbf{Atomair claimen van taken}: Via UPDATE...OUTPUT met lock hints
+    \item \textbf{Payloadvalidatie}: Voorkomt ongeldige requests
+    \item \textbf{KMEHR template filling}: Placeholders worden correct vervangen
+    \item \textbf{Mirth communicatie}: Met timeouts en retries
+    \item \textbf{Content extractie en opslag}: Base64, MIME-type en XML bewaard
+    \item \textbf{Duidelijke taakstatussen}: Completed of Failed met info
+    \item \textbf{Traceerbaarheid}: Via logging en debug-bestanden
+\end{itemize}
+
+\section{Wat werkt goed}
+
+\subsection{Sequentiële verwerking}
+
+De sequentiële worker maakt het gedrag voorspelbaar: één taak wordt volledig verwerkt vóór de volgende start. Dit vereenvoudigt debugging en houdt resource-gebruik beheersbaar.
+
+\subsection{Statusinformatie}
+
+In combinatie met statusupdates in de queue is snel zichtbaar welke taken gelukt zijn en welke niet. De \texttt{status\_info} kolom bevat bij gefaalde taken voldoende informatie om de oorzaak te achterhalen.
+
+\subsection{Modulaire opbouw}
+
+De scheiding in modules (db, mirth\_client, kmehr\_parser, etc.) maakt het eenvoudig om individuele componenten te testen en functionaliteit uit te breiden.
+
+\section{Problemen tijdens integratie}
+
+De grootste problemen tijdens integratie waren:
+\begin{itemize}
+    \item Verkeerde payload
+    \item KMEHR niet gevonden in response
+    \item Extractie van de base64
+\end{itemize}
+
+Het bewaren van problematische responses in de \texttt{debug\_responses} folder bleek essentieel voor het analyseren van deze fouten.
+
+\section{Performance}
+
+Tijdens integratietests werden de volgende typische verwerkingstijden gemeten:
+
+\begin{itemize}
+    \item Database connectie: 50--500 ms
+    \item Template laden: 10--100 ms
+    \item Template filling: 1--5 ms
+    \item Mirth call: 200--5000 ms (grootste variatie)
+    \item Response parsing: 5--50 ms
+    \item Content opslag: 20--200 ms
+    \item \textbf{Totaal per taak}: 300--5500 ms
+\end{itemize}
+
+De Mirth call is veruit de langzaamste stap, wat verwacht is bij externe service-calls. De variatie hangt af van documentgrootte, server-load en netwerklatentie.
+
+\section{Verbeterpunten}
+
+\subsection{Retry-mechanisme op taakniveau}
+
+Momenteel gebeuren retries alleen in de HTTP-client. Een taak die faalt wordt niet automatisch opnieuw geprobeerd. Een retry\_count veld in de queue zou dit mogelijk maken.
+
+\subsection{Onderscheid fouttypen}
+
+Niet alle fouten zijn gelijk:
+\begin{itemize}
+    \item \textbf{Permanent}: Ongeldige payload---geen retry nodig
+    \item \textbf{Tijdelijk}: Mirth timeout---retry na X minuten
+    \item \textbf{Onbekend}: Onverwachte exception---handmatige analyse
+\end{itemize}
+
+\subsection{Metrics en monitoring}
+
+De huidige implementatie logt uitgebreid, maar biedt geen metrics voor monitoring-systemen. Mogelijke uitbreidingen: queue-diepte, verwerkingssnelheid, foutpercentage.
+
+\section{Conclusie evaluatie}
+
+De implementatie voldoet aan de gestelde requirements en is geschikt als proof-of-concept. De belangrijkste sterktes zijn:
+
+\begin{itemize}
+    \item Robuuste foutafhandeling die de worker stabiel houdt
+    \item Goede traceerbaarheid via logging en debug-output
+    \item Modulaire opbouw die uitbreiding vergemakkelijkt
+\end{itemize}
+
+Voor productie-gebruik worden retry-mechanisme, metrics-integratie en een dead letter queue aanbevolen.

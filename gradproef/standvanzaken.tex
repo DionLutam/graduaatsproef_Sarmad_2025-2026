@@ -1,51 +1,304 @@
+﻿%%=============================================================================
+%% Stand van zaken
+%%=============================================================================
+
 \chapter{\IfLanguageName{dutch}{Stand van zaken}{State of the art}}%
 \label{ch:stand-van-zaken}
 
-% Tip: Begin elk hoofdstuk met een paragraaf inleiding die beschrijft hoe
-% dit hoofdstuk past binnen het geheel van de graduaatsproef. Geef in het
-% bijzonder aan wat de link is met het vorige en volgende hoofdstuk.
+Dit hoofdstuk kadert de technieken die relevant zijn voor een queue-based documentverwerkingsketen met een Python worker en een integratie-engine (Mirth Connect). Het doel is om de concepten toe te lichten die nodig zijn om de gekozen oplossing te begrijpen: van database-queues en locking-strategieën tot XML-gebaseerde zorgstandaarden.
 
-% Pas na deze inleidende paragraaf komt de eerste sectiehoofding.
+\section{Queue-tabellen in SQL Server}
 
-Dit hoofdstuk bevat je literatuurstudie. De inhoud gaat verder op de inleiding, maar zal het onderwerp van de graduaatsproef *diepgaand* uitspitten. De bedoeling is dat de lezer na lezing van dit hoofdstuk helemaal op de hoogte is van de huidige stand van zaken (state-of-the-art) in het onderzoeksdomein. Iemand die niet vertrouwd is met het onderwerp, weet nu voldoende om de rest van het verhaal te kunnen volgen, zonder dat die er nog andere informatie moet over opzoeken \autocite{Pollefliet2011}.
+Een veelgebruikt patroon voor background processing is een queue-tabel met statussen. In plaats van een dedicated message broker zoals RabbitMQ of Apache Kafka, wordt de relationele database zelf gebruikt als wachtrij. Dit heeft als voordeel dat er geen extra infrastructuur nodig is en dat de queue-data transactioneel consistent blijft met de rest van de applicatiedata.
 
-Je verwijst bij elke bewering die je doet, vakterm die je introduceert, enz.\ naar je bronnen. In \LaTeX{} kan dat met het commando \texttt{$\backslash${textcite\{\}}} of \texttt{$\backslash${autocite\{\}}}. Als argument van het commando geef je de ``sleutel'' van een ``record'' in een bibliografische databank in het Bib\LaTeX{}-formaat (een tekstbestand). Als je expliciet naar de auteur verwijst in de zin (narratieve referentie), gebruik je \texttt{$\backslash${}textcite\{\}}. Soms is de auteursnaam niet expliciet een onderdeel van de zin, dan gebruik je \texttt{$\backslash${}autocite\{\}} (referentie tussen haakjes). Dit gebruik je bv.~bij een citaat, of om in het bijschrift van een overgenomen afbeelding, broncode, tabel, enz. te verwijzen naar de bron. In de volgende paragraaf een voorbeeld van elk.
+\subsection{Statusmodel}
 
-\textcite{Knuth1998} schreef een van de standaardwerken over sorteer- en zoekalgoritmen. Experten zijn het erover eens dat cloud computing een interessante opportuniteit vormen, zowel voor gebruikers als voor dienstverleners op vlak van informatietechnologie~\autocite{Creeger2009}.
+De queue-tabel bevat typisch de volgende statussen:
 
-Let er ook op: het \texttt{cite}-commando voor de punt, dus binnen de zin. Je verwijst meteen naar een bron in de eerste zin die erop gebaseerd is, dus niet pas op het einde van een paragraaf.
-
-\begin{figure}
-  \centering
-  \includegraphics[width=0.8\textwidth]{grail.jpg}
-  \caption[Voorbeeld figuur.]{\label{fig:grail}Voorbeeld van invoegen van een figuur. Zorg altijd voor een uitgebreid bijschrift dat de figuur volledig beschrijft zonder in de tekst te moeten gaan zoeken. Vergeet ook je bronvermelding niet!}
-\end{figure}
-
-\begin{listing}
-  \begin{minted}{python}
-    import pandas as pd
-    import seaborn as sns
-
-    penguins = sns.load_dataset('penguins')
-    sns.relplot(data=penguins, x="flipper_length_mm", y="bill_length_mm", hue="species")
-  \end{minted}
-  \caption[Voorbeeld codefragment]{Voorbeeld van het invoegen van een codefragment.}
-\end{listing}
-
-\lipsum[7-20]
-
-\begin{table}
-  \centering
-  \begin{tabular}{lcr}
-    \toprule
-    \textbf{Kolom 1} & \textbf{Kolom 2} & \textbf{Kolom 3} \\
-    $\alpha$         & $\beta$          & $\gamma$         \\
-    \midrule
-    A                & 10.230           & a                \\
-    B                & 45.678           & b                \\
-    C                & 99.987           & c                \\
-    \bottomrule
-  \end{tabular}
-  \caption[Voorbeeld tabel]{\label{tab:example}Voorbeeld van een tabel.}
+\begin{table}[h]
+\centering
+\begin{tabular}{|c|l|p{8cm}|}
+\hline
+\textbf{Code} & \textbf{Status} & \textbf{Betekenis} \\
+\hline
+1 & Pending & Taak wacht op verwerking \\
+2 & InProgress & Taak is geclaimd door een worker \\
+3 & Completed & Taak is succesvol afgerond \\
+92 & Failed & Taak is gefaald met foutmelding \\
+\hline
+\end{tabular}
+\caption{Overzicht van taakstatussen in de queue}
+\label{tab:statussen}
 \end{table}
 
+In Python worden deze statussen als constanten gedefinieerd voor leesbaarheid en onderhoudbaarheid:
+
+\begin{listing}[H]
+\begin{minted}{python}
+STATUS_PENDING = 1
+STATUS_INPROGRESS = 2
+STATUS_COMPLETED = 3
+STATUS_FAILED = 92
+\end{minted}
+\caption[Statusconstanten]{Statusconstanten in de worker module.}
+\end{listing}
+
+\subsection{Locking en atomair claimen}
+
+De kern van queue-verwerking is het correct claimen van werk zodat dezelfde taak niet door meerdere workers tegelijk wordt verwerkt. SQL Server biedt hiervoor \textit{lock hints} die in de \texttt{FROM}-clause kunnen worden meegegeven:
+
+\begin{itemize}
+    \item \texttt{UPDLOCK}: Verkrijgt een update-lock in plaats van een shared lock, waardoor andere transacties de rij niet kunnen wijzigen.
+    \item \texttt{READPAST}: Slaat rijen over die al vergrendeld zijn door andere transacties, in plaats van te wachten.
+    \item \texttt{ROWLOCK}: Forceert een lock op rijniveau in plaats van op paginaniveau.
+\end{itemize}
+
+De combinatie van deze hints maakt het mogelijk om zonder deadlocks of race conditions een taak te claimen. Het patroon dat wordt toegepast is een \texttt{UPDATE...OUTPUT} statement dat in één atomaire operatie zowel de status wijzigt als de taakgegevens retourneert:
+
+\begin{listing}[H]
+\begin{minted}{sql}
+UPDATE primuz.document_tasks_queue
+SET status = 2
+OUTPUT inserted.task_id, inserted.task_type, inserted.payload,
+       inserted._id, inserted.created_at, inserted.updated_at
+WHERE task_id = (
+    SELECT TOP (1) task_id
+    FROM primuz.document_tasks_queue
+    WITH (ROWLOCK, READPAST, UPDLOCK)
+    WHERE status = 1
+    ORDER BY priority ASC, task_id ASC
+);
+\end{minted}
+\caption[Atomair claimen met lock hints]{SQL statement voor het atomair claimen van de eerstvolgende taak.}
+\label{lst:claim-sql}
+\end{listing}
+
+Dit statement selecteert de taak met de hoogste prioriteit (laagste priority-waarde) en het laagste task\_id, zet de status naar \textit{InProgress}, en retourneert direct alle relevante velden via de \texttt{OUTPUT}-clause.
+
+\section{Python database-interactie met pyodbc}
+
+Voor de communicatie tussen Python en SQL Server wordt \texttt{pyodbc} gebruikt, een populaire library die via ODBC-drivers verbinding maakt met diverse databasesystemen. De configuratie van de connectiestring houdt rekening met timeouts en encryptie:
+
+\begin{listing}[H]
+\begin{minted}{python}
+def build_connection_string():
+    settings = get_settings()
+    connection_string = (
+        f"DRIVER={{{settings.db_driver}}};"
+        f"SERVER={settings.db_server};"
+        f"DATABASE={settings.db_name};"
+        f"UID={settings.db_user};"
+        f"PWD={settings.db_password};"
+        f"Connection Timeout=5;"
+        f"Encrypt=yes;"
+        f"TrustServerCertificate=yes;"
+    )
+    return connection_string
+\end{minted}
+\caption[Connection string opbouw]{Opbouw van de SQL Server connection string met configuratieparameters.}
+\end{listing}
+
+De \texttt{Connection Timeout} van 5 seconden voorkomt dat de worker lang blijft hangen bij netwerkproblemen. Autocommit wordt uitgeschakeld (\texttt{autocommit=False}) zodat transacties expliciet beheerd kunnen worden.
+
+\section{Integratie via Mirth Connect}
+
+Mirth Connect is een open-source integratie-engine die veelvuldig wordt ingezet in de zorgsector. De engine kan berichten ontvangen via diverse protocollen (HTTP, TCP, HL7, etc.), transformeren, en doorsturen naar andere systemen.
+
+\subsection{HTTP-communicatie}
+
+Voor de worker fungeert Mirth als een webservice die KMEHR-requests ontvangt en KMEHR-responses terugstuurt. De communicatie verloopt via HTTP POST met XML-payloads. Belangrijke aspecten zijn:
+
+\begin{itemize}
+    \item \textbf{Content-Type}: \texttt{text/xml; charset=utf-8}
+    \item \textbf{Timeouts}: Aparte waarden voor connect-timeout en read-timeout
+    \item \textbf{Retry-logica}: Korte retries bij tijdelijke fouten
+\end{itemize}
+
+\subsection{Retry-strategie met Tenacity}
+
+Voor het afhandelen van tijdelijke netwerkproblemen wordt de \texttt{tenacity} library gebruikt. Deze biedt decorators voor automatische retries met configureerbare backoff-strategieën:
+
+\begin{listing}[H]
+\begin{minted}{python}
+from tenacity import (
+    retry,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_random_exponential,
+)
+
+TRANSIENT = (requests.exceptions.Timeout, 
+             requests.exceptions.ConnectionError)
+
+@retry(
+    retry=retry_if_exception_type(TRANSIENT),
+    stop=stop_after_attempt(3),
+    wait=wait_random_exponential(multiplier=0.5, max=4.0),
+    reraise=True,
+)
+def _post_with_quick_retries(url, body_xml, timeout, headers):
+    return _SESSION.post(
+        url=url,
+        data=body_xml.encode("utf-8"),
+        headers=headers,
+        timeout=timeout,
+    )
+\end{minted}
+\caption[Tenacity retry decorator]{Automatische retries met exponential backoff voor Mirth-communicatie.}
+\end{listing}
+
+De decorator zorgt voor maximaal 3 pogingen met een random exponential wachttijd (tussen 0.5 en 4 seconden). Dit voorkomt dat tijdelijke netwerkproblemen direct tot een gefaalde taak leiden.
+
+\section{KMEHR: de Belgische zorgstandaard}
+
+KMEHR (Kind Messages for Electronic Healthcare Records) is een Belgische XML-standaard voor gestructureerde zorgcommunicatie. De standaard wordt beheerd door het eHealth-platform en definieert hoe medische gegevens uitgewisseld worden tussen zorgsystemen.
+
+\subsection{Structuur van een KMEHR-bericht}
+
+Een KMEHR-bericht bevat een \texttt{<kmehrmessage>} root-element met daarin metadata over de afzender, ontvanger en het type transactie. Documentinhoud wordt typisch opgenomen via een \texttt{<lnk>} element met een base64-gecodeerde payload:
+
+\begin{listing}[H]
+\begin{minted}{xml}
+<kmehrmessage xmlns="http://www.health.fgov.be/telematics/kmehr/schema">
+  <header>
+    <standard>
+      <cd S="CD-STANDARD" SV="1.0">20110401</cd>
+    </standard>
+    <date>2025-01-26</date>
+    <time>14:30:00</time>
+  </header>
+  <folder>
+    <transaction>
+      <item>
+        <lnk TYPE="multimedia" MEDIATYPE="application/pdf">
+          JVBERi0xLjQKJeLjz9MKMiAwIG9iago8PC...
+        </lnk>
+      </item>
+    </transaction>
+  </folder>
+</kmehrmessage>
+\end{minted}
+\caption[KMEHR structuur]{Vereenvoudigde structuur van een KMEHR-bericht met embedded document.}
+\end{listing}
+
+Het \texttt{MEDIATYPE} attribuut geeft het MIME-type aan (bijv. \texttt{application/pdf}), terwijl de tekstinhoud van het \texttt{<lnk>} element de base64-gecodeerde documentinhoud bevat.
+
+\subsection{XML-parsing met ElementTree}
+
+Voor het parsen van KMEHR-berichten wordt Python's ingebouwde \texttt{xml.etree.ElementTree} module gebruikt. Belangrijk is het correct afhandelen van XML namespaces:
+
+\begin{listing}[H]
+\begin{minted}{python}
+from xml.etree import ElementTree as ET
+
+KMEHR_NS = "http://www.health.fgov.be/telematics/kmehr/schema"
+NS = {"k": KMEHR_NS}
+
+def extract_document_content(mirth_response_text):
+    kmehr_xml = extract_kmehr_message(mirth_response_text)
+    root = ET.fromstring(kmehr_xml)
+    
+    # Zoek lnk element met namespace prefix
+    lnk = root.find(".//k:lnk[@TYPE='multimedia']", NS)
+    if lnk is None:
+        # Fallback zonder namespace
+        lnk = root.find(".//lnk[@TYPE='multimedia']")
+    
+    mime = lnk.get("MEDIATYPE", "application/octet-stream")
+    b64 = lnk.text.strip()
+    
+    return b64, mime, kmehr_xml
+\end{minted}
+\caption[KMEHR parsing]{Extractie van documentcontent uit een KMEHR-response met namespace-handling.}
+\end{listing}
+
+\section{Synchrone worker, ontkoppelde keten}
+
+De architectuur volgt het producer-consumer patroon waarbij de worker los gekoppeld is van het systeem dat taken aanmaakt:
+
+\begin{enumerate}
+    \item \textbf{Producer}: Een ETL-proces of ander systeem plaatst taken in de queue wanneer documentmetadata beschikbaar komt.
+    \item \textbf{Queue}: De database-tabel fungeert als buffer tussen producer en consumer.
+    \item \textbf{Consumer}: De Python worker pollt de queue en verwerkt taken één voor één.
+\end{enumerate}
+
+Deze ontkoppeling heeft belangrijke voordelen:
+
+\begin{itemize}
+    \item De producer hoeft niet te wachten tot documenten opgehaald zijn.
+    \item Bij storingen in de worker blijven taken bewaard in de queue.
+    \item Scaling is mogelijk door meerdere workers te draaien (mits correct claimen).
+    \item Troubleshooting is eenvoudiger door de voorspelbare, sequentiële verwerking.
+\end{itemize}
+
+\section{Configuratiebeheer met Pydantic}
+
+Voor het beheren van configuratie wordt \texttt{pydantic-settings} gebruikt, een library die automatisch omgevingsvariabelen en \texttt{.env}-bestanden inleest en valideert:
+
+\begin{listing}[H]
+\begin{minted}{python}
+from pydantic_settings import BaseSettings
+from pydantic import Field
+from typing import Dict
+
+class Settings(BaseSettings):
+    # Database
+    db_server: str 
+    db_name: str = "EtlDB"
+    db_user: str
+    db_password: str
+    db_driver: str = "ODBC Driver 17 for SQL Server"
+
+    # Worker
+    worker_name: str = "worker_1"
+    worker_poll_interval: int = Field(default=2, ge=1)
+
+    # Mirth
+    mirth_urls: Dict[str, str] = Field(default={})
+    mirth_timeout_connect: int = Field(default=5, ge=1)
+    mirth_timeout_read: int = Field(default=30, ge=1)
+
+    class Config:
+        env_file = ".env"
+\end{minted}
+\caption[Pydantic Settings]{Configuratieklasse met validatie en defaults.}
+\end{listing}
+
+Pydantic biedt type-validatie, default-waarden en constraints (zoals \texttt{ge=1} voor minimumwaarden). De configuratie kan via omgevingsvariabelen of een \texttt{.env}-bestand worden ingesteld.
+
+\section{Structured logging met Loguru}
+
+Voor logging wordt \texttt{loguru} gebruikt, een moderne logging-library die het configureren van loggers vereenvoudigt. In tegenstelling tot Python's standaard \texttt{logging} module is loguru out-of-the-box geschikt voor productiegebruik:
+
+\begin{listing}[H]
+\begin{minted}{python}
+from loguru import logger
+from pathlib import Path
+
+def setup_logging():
+    settings = get_settings()
+    logger.remove()  # Verwijder default handler
+    
+    # Console logger met kleuren
+    logger.add(
+        sys.stdout,
+        format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | "
+               "<level>{level: <8}</level> | "
+               "<level>{message}</level>",
+        level=settings.log_level,
+        colorize=True,
+    )
+    
+    # File logger met rotatie
+    logger.add(
+        settings.log_file_path,
+        rotation=settings.log_rotation,
+        retention=settings.log_retention,
+        compression="zip",
+        enqueue=True,  # Thread-safe
+    )
+\end{minted}
+\caption[Loguru configuratie]{Configuratie van console- en file-logging met automatische rotatie.}
+\end{listing}
+
+Belangrijke features zijn automatische log-rotatie (dagelijks), retentie (7 dagen), compressie van oude logs, en thread-safe logging via de \texttt{enqueue} optie.

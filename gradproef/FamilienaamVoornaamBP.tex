@@ -49,11 +49,12 @@
 
 %%---------- Document metadata -------------------------------------------------
 % TODO: Replace this with your own information
-\author{Ernst Aarden}
-\supervisor{Dhr. F. Van Houte}
-\cosupervisor{Mevr. S. Beeckman}
-\title[Optionele ondertitel]%
-    {Titel van de graduaatsproef}
+\author{Jan Sarmad}
+\supervisor{Wim Devlaux}
+\cosupervisor{Mario Crevits}
+\title[Queue-based verwerking met Mirth-integratie.]%
+    {Robuuste Python worker service voor
+KMEHR-documentverwerking.}
 \academicyear{\advance\year by -1 \the\year--\advance\year by 1 \the\year}
 \examperiod{1}
 \degreesought{\IfLanguageName{dutch}{Graduaat in het Programmeren}{Associate of applied computer science}}
@@ -64,8 +65,8 @@
 \hyphenation{back-slash}
 
 %% The bibliography (style and settings are  found in hogentthesis.cls)
-\addbibresource{bachproef.bib}            %% Bibliography file
-\addbibresource{../voorstel/voorstel.bib} %% Bibliography research proposal
+\addbibresource{gradproef.bib}            %% Bibliography file
+% \addbibresource{../voorstel/voorstel.bib} %% Bibliography research proposal
 \defbibheading{bibempty}{}
 
 %% Prevent empty pages for right-handed chapter starts in twoside mode
@@ -133,24 +134,20 @@
 \input{inleiding}
 \input{standvanzaken}
 \input{methodologie}
-
-% Voeg hier je eigen hoofdstukken toe die de ``corpus'' van je graduaatsproef
-% vormen. De structuur en titels hangen af van je eigen onderzoek. Je kan bv.
-% elke fase in je onderzoek in een apart hoofdstuk bespreken.
-
-%\input{...}
-%\input{...}
-%...
-
+\input{analyse}
+\input{architectuur}
+\input{implementatie}
+\input{testen}
+\input{resultaten}
 \input{conclusie}
 
 %---------- Bijlagen -----------------------------------------------------------
 
-\appendix
+% \appendix
 
-\chapter{Onderzoeksvoorstel}
+% \chapter{Onderzoeksvoorstel}
 
-Het onderwerp van deze graduaatsproef is gebaseerd op een onderzoeksvoorstel dat vooraf werd beoordeeld door de promotor. Dat voorstel is opgenomen in deze bijlage.
+% Het onderwerp van deze graduaatsproef is gebaseerd op een onderzoeksvoorstel dat vooraf werd beoordeeld door de promotor. Dat voorstel is opgenomen in deze bijlage.
 
 %% TODO: 
 %\section*{Samenvatting}
@@ -158,7 +155,7 @@ Het onderwerp van deze graduaatsproef is gebaseerd op een onderzoeksvoorstel dat
 % Kopieer en plak hier de samenvatting (abstract) van je onderzoeksvoorstel.
 
 % Verwijzing naar het bestand met de inhoud van het onderzoeksvoorstel
-\input{../voorstel/voorstel-inhoud}
+% \input{../voorstel/voorstel-inhoud}
 
 %%---------- Andere bijlagen --------------------------------------------------
 % TODO: Voeg hier eventuele andere bijlagen toe. Bv. als je deze BP voor de
@@ -170,6 +167,8 @@ Het onderwerp van deze graduaatsproef is gebaseerd op een onderzoeksvoorstel dat
 \backmatter{}
 
 \setlength\bibitemsep{2pt} %% Add Some space between the bibliograpy entries
+\nocite{*} 
 \printbibliography[heading=bibintoc]
 
 \end{document}
+
